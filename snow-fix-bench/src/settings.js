@@ -40,19 +40,30 @@ function normalizeCustomPrompts(raw) {
   return slots;
 }
 
+// 槽位是否等价（启用状态 + 文本）：保存与「未保存」判定共用同一口径，
+// 避免两处各写一份比较后出现「提示有改动但保存报无需保存」的分叉。
+function sameCustomPromptSlot(a, b) {
+  const left = normalizeCustomPromptSlot(a);
+  const right = normalizeCustomPromptSlot(b);
+  return left.enabled === right.enabled && left.text === right.text;
+}
+
 // 设置结构版本：schemaVersion 5 新增 apiProfile（会话绑定的 API 档案）。
+// model（会话首个回合的模型）是后加的可选键，存储在旧版本里不补默认键，因此不升版本号。
 // autoFixAfterReview 默认开启，但未确认前不会静默修改工作区。
 const SETTINGS_SCHEMA_VERSION = 5;
 
-// 可按项目覆盖的执行字段：只覆盖「走哪个 API 档案」与「并发上限」，
+// 可按项目覆盖的执行字段：只覆盖「走哪个 API 档案」「用哪个模型」与「并发上限」，
 // 其余设置保持全局共享，避免每个项目各维护一份完整配置。
-const EXECUTION_OVERRIDE_FIELDS = ["apiProfile", "parallelLimit"];
+const EXECUTION_OVERRIDE_FIELDS = ["apiProfile", "model", "parallelLimit"];
 
 const DEFAULT_SETTINGS = Object.freeze({
   schemaVersion: SETTINGS_SCHEMA_VERSION,
   parallelLimit: DEFAULT_PARALLEL_LIMIT,
   // 审查 / 修复 / 复审会话创建时绑定的 API 档案名；空串表示不绑定、跟随宿主全局激活档案。
   apiProfile: "",
+  // 会话首个回合使用的模型名；空串表示不指定，沿用档案的主模型（advancedModel）。
+  model: "",
   autoFixAfterReview: true,
   // 用户是否已显式确认自动修复：默认开启不等于已确认，首次触发仍要先确认一次。
   autoFixOptIn: false,
@@ -103,16 +114,25 @@ function normalizeApiProfile(value) {
   return typeof value === "string" ? value.trim().slice(0, 200) : "";
 }
 
+// 模型名同样按字符串归一：空串表示「跟随供应商默认模型」，不写入会话请求。
+function normalizeModel(value) {
+  return typeof value === "string" ? value.trim().slice(0, 200) : "";
+}
+
 // 项目执行覆盖：只保存用户显式写过的字段。字段缺失表示沿用全局默认。
-// 空串 apiProfile 不写入覆盖：会话创建时空串表示「跟随宿主当前激活档案」，
-// 而项目作用域的「跟随全局设置」应当沿用全局层选定的档案，写成覆盖会把它压成空串；
-// 旧存储里残留的空串覆盖同样按「未覆盖」处理。
+// 空串 apiProfile / model 不写入覆盖：会话创建时空串表示「跟随宿主当前激活档案 /
+// 供应商默认模型」，而项目作用域的「跟随全局设置」应当沿用全局层选定的值，
+// 写成覆盖会把它压成空串；旧存储里残留的空串覆盖同样按「未覆盖」处理。
 function normalizeExecutionOverride(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const override = {};
   if (Object.prototype.hasOwnProperty.call(raw, "apiProfile")) {
     const apiProfile = normalizeApiProfile(raw.apiProfile);
     if (apiProfile) override.apiProfile = apiProfile;
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, "model")) {
+    const model = normalizeModel(raw.model);
+    if (model) override.model = model;
   }
   if (Object.prototype.hasOwnProperty.call(raw, "parallelLimit")) {
     // 非法/越界值不写入覆盖：否则损坏的旧数据或空输入会被归一化成默认值并长期压掉全局设置。
@@ -189,6 +209,11 @@ function normalizeSettings(raw) {
   if (raw && Object.prototype.hasOwnProperty.call(raw, "reviewMode")) {
     settings.reviewMode = normalizeReviewMode(raw.reviewMode);
   }
+  // 模型同为可选键：只在存储里出现过时写回；显式保存空串表示改回「跟随供应商默认」，
+  // 需要保留这个选择，因此按 hasOwnProperty 判断而不是按真值判断。
+  if (raw && Object.prototype.hasOwnProperty.call(raw, "model")) {
+    settings.model = normalizeModel(raw.model);
+  }
   // 自动暂存默认关闭：只在用户显式开启时写回，关闭时不写键。
   // 与 reviewMode 同理，避免给旧存储补默认键、改写既有配置结构。
   if (raw && raw.autoStageAfterFix === true) {
@@ -212,6 +237,7 @@ export {
   normalizeReviewMode,
   normalizeParallelLimit,
   normalizeApiProfile,
+  normalizeModel,
   normalizeExecutionOverride,
   mergeExecutionSettings,
   hasExecutionOverride,
@@ -219,5 +245,6 @@ export {
   normalizeCleanupSessionKinds,
   normalizeCustomPrompts,
   normalizeCustomPromptSlot,
+  sameCustomPromptSlot,
   normalizeSettings,
 };

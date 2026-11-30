@@ -104,6 +104,7 @@ import {
   DEFAULT_REVIEW_MODE,
   normalizeParallelLimit,
   normalizeApiProfile,
+  normalizeModel,
   normalizeExecutionOverride,
   mergeExecutionSettings,
   hasExecutionOverride,
@@ -111,6 +112,7 @@ import {
   normalizeCleanupSessionKinds,
   normalizeCustomPrompts,
   normalizeCustomPromptSlot,
+  sameCustomPromptSlot,
   normalizeReviewMode,
   normalizeSettings,
 } from "./settings.js";
@@ -890,6 +892,9 @@ function createEngine(api, options = {}) {
   // 其余失败原样返回，调用方现有的错误处理语义不变。
   async function createConversation(params) {
     const bound = normalizeApiProfile(params?.apiProfile);
+    // 去掉档案绑定时模型一并清空：模型属于档案所在的渠道，换成别的渠道后旧模型
+    // 可能不存在，会话能建成但首个回合会失败，用户只看到「会话已建立但拿不到结果」。
+    const unboundParams = { ...params, apiProfile: "", model: "" };
     // 已判失效的档案跳过首次带绑定尝试：回退逻辑已判定过该档案不可用，直接以
     // 空档案创建，避免写盘失败（设置仍残留失效档案名）时续批/复审每批都先失败
     // 一次再回退、重复无效创建调用；首次回退时已提示过，这里不再重复提示。
@@ -898,14 +903,14 @@ function createEngine(api, options = {}) {
       // 设置已改选其它档案或已清空时缓存不再适用，删除后走正常绑定路径，
       // 防止用户重新绑定后被静默忽略。
       if (normalizeApiProfile(store.get().settings?.apiProfile) === bound) {
-        return runWrite("conversations.create", { ...params, apiProfile: "" });
+        return runWrite("conversations.create", unboundParams);
       }
       invalidApiProfiles.delete(bound);
     }
     const created = await runWrite("conversations.create", params);
     if (created.ok || !bound) return created;
     if (!/Unknown API profile/i.test(String(created.error || ""))) return created;
-    const fallback = await runWrite("conversations.create", { ...params, apiProfile: "" });
+    const fallback = await runWrite("conversations.create", unboundParams);
     if (!fallback.ok) return fallback;
     // 回退说明随结果返回，由调用方并入随后的成功提示：直接在这里写 toast 会被
     // 创建成功后的提示覆盖，用户几乎看不到回退原因。
@@ -931,10 +936,16 @@ function createEngine(api, options = {}) {
       invalidApiProfiles.delete(name);
       return true;
     }
+    // 模型与档案属于同一条渠道绑定：档案失效后设置里残留的旧模型仍会被后续会话
+    // 下发，会话能建成但首个回合会失败，因此清档案时把同一作用域的模型一并清空
+    // （存储层把空模型归一化为「跟随渠道默认」）。没有显式模型时不写这个键。
+    const profileClear = normalizeModel(snapshot.settings?.model)
+      ? { apiProfile: "", model: "" }
+      : { apiProfile: "" };
     // 项目覆盖里的「跟随全局设置」是删除这条字段：空串在存储层会被当作「未覆盖」，
     // 而会话创建时的空串表示「跟随宿主当前激活档案」，用它清项目层会把全局选定的档案压掉。
     if (scoped) {
-      const projectResult = await setSettings({ apiProfile: "" }, { scope: "project" });
+      const projectResult = await setSettings(profileClear, { scope: "project" });
       // 与下方全局清理同口径：persisted === false 且无 error 表示设置读取失败、只改了内存，
       // 本次运行仍已生效；有 error 表示写盘失败且内存已回滚，交给提示文案让用户手动处理。
       const projectCleared =
@@ -952,19 +963,26 @@ function createEngine(api, options = {}) {
         ) {
           // 覆盖已删除：表单回到全局选择，避免用户再次保存时把失效档案写回覆盖。
           // 项目作用域草稿里的失效档案名同样丢弃，否则切回项目会把已失效的选择重新填回。
+          // 项目覆盖的模型随档案一并清除：表单回到全局模型（全局档案也失效时回到渠道默认）。
           store.set({
             dialog: {
               ...projectDialog,
               apiProfile: globalProfile,
               projectApiProfile: null,
-              scopeDrafts: dropScopeDraft(projectDialog.scopeDrafts, "project", "apiProfile"),
+              model: normalizeModel(projectDialog.globalModel),
+              projectModel: null,
+              scopeDrafts: dropScopeDraft(
+                dropScopeDraft(projectDialog.scopeDrafts, "project", "apiProfile"),
+                "project",
+                "model",
+              ),
             },
           });
         }
         return true;
       }
     }
-    const result = await setSettings({ apiProfile: "" }, { scope: "global" });
+    const result = await setSettings(profileClear, { scope: "global" });
     // persisted === false 且无 error 表示设置读取失败、只改了内存，本次运行仍已生效；
     // 有 error 表示写盘失败且内存已回滚，交给提示文案让用户手动处理。
     const cleared = result.ok || (result.persisted === false && !result.error);
@@ -974,22 +992,66 @@ function createEngine(api, options = {}) {
     const dialog = store.get().dialog;
     // 设置弹窗同时打开时同步对应作用域的选择与基线，避免用户保存弹窗时把失效值再写回去。
     if (dialog && dialog.type === "settings" && normalizeApiProfile(dialog.apiProfile) === name) {
+      // 全局清理已落盘：store.settings 是按最新全局设置重算的生效值。
+      const effectiveModel = normalizeModel(store.get().settings?.model);
+      // 项目没有模型覆盖时，表单模型只是全局模型的快照（见 openSettingsDialog 的
+      // `projectModel ?? globalModel`）：全局模型已清空，表单必须同步，否则弹窗会立刻
+      // 出现「未保存的改动」，保存时把失效渠道的模型写成项目覆盖。
+      const projectHasModel = dialog.projectModel !== null && dialog.projectModel !== undefined;
       // 全局档案被清空时基线与全局选择一并清空，弹窗保存不会按旧基线写回失效值；
       // 项目作用域只清该项目的覆盖值（null 表示没有覆盖，即跟随全局选择），全局基线保持不变。
       // 对应作用域的草稿也一并丢弃该字段：草稿里仍是失效档案名时，切回作用域会把它填回，
       // 保存时又会被写回设置，与本次清空的目的相反。
+      // 全局档案已清空，全局模型同口径清掉：项目作用域弹窗只同步全局值，
+      // 项目覆盖是否一并删除取决于本次是否清过项目层（scoped）。
       const patch =
         dialog.settingsScope === "project"
           ? {
               apiProfile: "",
+              // 全局档案已被清空：项目作用域弹窗里的全局快照必须一起清空。否则模型下拉会
+              // 按已删除的档案请求 apiModels（settingsModelProfile 在项目作用域、表单档案
+              // 为空时回落 globalApiProfile），切回「全局默认」也会预填这个已不存在的档案。
+              globalApiProfile: "",
               projectApiProfile: null,
-              scopeDrafts: dropScopeDraft(dialog.scopeDrafts, "project", "apiProfile"),
+              globalModel: "",
+              // 「当前生效」行同步为清空后的模型，不再显示已失效渠道的模型名。
+              effectiveModel,
+              ...(scoped
+                ? {
+                    model: "",
+                    projectModel: null,
+                    scopeDrafts: dropScopeDraft(
+                      dropScopeDraft(dialog.scopeDrafts, "project", "apiProfile"),
+                      "project",
+                      "model",
+                    ),
+                  }
+                : {
+                    ...(projectHasModel ? {} : { model: effectiveModel }),
+                    // 项目模型草稿只是全局旧模型的副本时一并丢弃：切回项目会把旧模型
+                    // 填回表单，保存时同样会写成项目覆盖。
+                    scopeDrafts: projectHasModel
+                      ? dropScopeDraft(dialog.scopeDrafts, "project", "apiProfile")
+                      : dropScopeDraft(
+                          dropScopeDraft(dialog.scopeDrafts, "project", "apiProfile"),
+                          "project",
+                          "model",
+                        ),
+                  }),
             }
           : {
               apiProfile: "",
               globalApiProfile: "",
+              // 全局模型随失效档案一并清空：表单回到「跟随供应商默认模型」。
+              model: "",
+              globalModel: "",
+              effectiveModel,
               baseline: { ...dialog.baseline, apiProfile: "" },
-              scopeDrafts: dropScopeDraft(dialog.scopeDrafts, "global", "apiProfile"),
+              scopeDrafts: dropScopeDraft(
+                dropScopeDraft(dialog.scopeDrafts, "global", "apiProfile"),
+                "global",
+                "model",
+              ),
             };
       store.set({ dialog: { ...dialog, ...patch } });
     }
@@ -1332,6 +1394,7 @@ function createEngine(api, options = {}) {
     // 不含任何执行字段的 patch 视为清除：写入空对象，读取侧按「未覆盖」处理。
     const patchHasFields =
       Object.prototype.hasOwnProperty.call(patch, "apiProfile") ||
+      Object.prototype.hasOwnProperty.call(patch, "model") ||
       Object.prototype.hasOwnProperty.call(patch, "parallelLimit");
     let base = before.settingsOverride;
     // 只有需要按现有记录合并时才读盘。读取失败不能当成「没有覆盖」：否则本次只改一个
@@ -1353,6 +1416,9 @@ function createEngine(api, options = {}) {
     const merged = patchHasFields ? { ...(base || {}) } : {};
     if (Object.prototype.hasOwnProperty.call(patch, "apiProfile")) {
       merged.apiProfile = normalizeApiProfile(patch.apiProfile);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, "model")) {
+      merged.model = normalizeModel(patch.model);
     }
     if (Object.prototype.hasOwnProperty.call(patch, "parallelLimit")) {
       // 原样透传：空值/非法值交给下面的 normalizeExecutionOverride 统一丢弃（回退全局），
@@ -1403,6 +1469,7 @@ function createEngine(api, options = {}) {
         const globalSettings = snapshot.settingsGlobal || snapshot.settings || DEFAULT_SETTINGS;
         const effective = result.settings || snapshot.settings || DEFAULT_SETTINGS;
         const globalApiProfile = normalizeApiProfile(globalSettings.apiProfile);
+        const globalModel = normalizeModel(globalSettings.model);
         const globalParallelLimit = normalizeParallelLimit(globalSettings.parallelLimit);
         // 覆盖已删除：作用域与 openSettingsDialog 的口径一致回到全局默认，
         // 执行字段一并展示全局值，避免保存时把项目作用域的草稿写进全局设置。
@@ -1417,10 +1484,13 @@ function createEngine(api, options = {}) {
           overrideError: "",
           overrideErrorKey: "",
           projectApiProfile: null,
+          projectModel: null,
           projectParallelLimit: null,
           effectiveApiProfile: normalizeApiProfile(effective.apiProfile),
+          effectiveModel: normalizeModel(effective.model),
           effectiveParallelLimit: normalizeParallelLimit(effective.parallelLimit),
           apiProfile: globalApiProfile,
+          model: globalModel,
           parallelLimit: globalParallelLimit,
           // 清除成功即回到「跟随全局」：上一轮失败留下的内联错误随之失效。
           error: "",
@@ -2504,6 +2574,8 @@ function createEngine(api, options = {}) {
         autoReply: true,
         // 会话绑定设置中的 API 档案；空串表示跟随全局激活档案。
         apiProfile: normalizeApiProfile(store.get().settings?.apiProfile),
+        // 首个回合指定的模型；空串沿用档案主模型。
+        model: normalizeModel(store.get().settings?.model),
       });
       if (!created.ok) {
         throw new Error(t("fx.toast.reviewFailed", { error: created.error || "conversations.create failed" }));
@@ -3474,6 +3546,7 @@ function createEngine(api, options = {}) {
       autoReply: true,
       // 续批沿用同一份设置快照之外的实时设置：档案变更在下一批生效。
       apiProfile: normalizeApiProfile(snapshot.settings?.apiProfile),
+      model: normalizeModel(snapshot.settings?.model),
     });
     if (!created.ok) {
       if (!isProjectCurrent(guard)) return "error";
@@ -4424,6 +4497,7 @@ function createEngine(api, options = {}) {
       text: prompt,
       autoReply: true,
       apiProfile: normalizeApiProfile(snapshot.settings?.apiProfile),
+      model: normalizeModel(snapshot.settings?.model),
     });
     if (!created.ok) {
       setToast(
@@ -4667,6 +4741,7 @@ function createEngine(api, options = {}) {
       text: prompt,
       autoReply: true,
       apiProfile: normalizeApiProfile(snapshot.settings?.apiProfile),
+      model: normalizeModel(snapshot.settings?.model),
     });
     if (!created.ok) {
       if (!isProjectCurrent(guard)) return "error";
@@ -5829,9 +5904,14 @@ function createEngine(api, options = {}) {
       ) {
         return;
       }
+      // 追问同样属于本轮运行：必须带上设置里的执行模型，否则宿主会回落到
+      // 会话绑定档案的主模型，这一轮的结果与其它回合用的不是同一个模型。
+      const settingsForRetry = store.get().settings || DEFAULT_SETTINGS;
       const sent = await runWrite("conversations.sendMessage", {
         conversationId: activity.conversationId,
         text: buildStructuredRetryPrompt(activity.kind, api.locale),
+        // 空串表示不指定，交给宿主沿用会话当前模型。
+        model: normalizeModel(settingsForRetry.model),
       });
       if (!isProjectCurrent(guard)) return;
       if (!sent?.ok) {
@@ -6423,6 +6503,7 @@ function createEngine(api, options = {}) {
         text: prompt,
         autoReply: true,
         apiProfile: normalizeApiProfile(store.get().settings?.apiProfile),
+        model: normalizeModel(store.get().settings?.model),
       });
       if (!created.ok) {
         throw new Error(t("fx.toast.fixFailed", { error: created.error || "conversations.create failed" }));
@@ -7563,10 +7644,14 @@ function createEngine(api, options = {}) {
     // 已有独立执行设置的项目直接落在「仅当前项目」；其余项目从全局默认起步。
     const scope = override ? "project" : "global";
     const globalApiProfile = normalizeApiProfile(globalSettings.apiProfile);
+    const globalModel = normalizeModel(globalSettings.model);
     const globalParallelLimit = normalizeParallelLimit(globalSettings.parallelLimit);
     // null 表示该项目没有覆盖这个字段：表单先展示全局值，保存时才决定是否写入覆盖。
     const projectApiProfile = hasExecutionOverride(override, "apiProfile")
       ? normalizeApiProfile(override.apiProfile)
+      : null;
+    const projectModel = hasExecutionOverride(override, "model")
+      ? normalizeModel(override.model)
       : null;
     const projectParallelLimit = hasExecutionOverride(override, "parallelLimit")
       ? normalizeParallelLimit(override.parallelLimit)
@@ -7598,8 +7683,10 @@ function createEngine(api, options = {}) {
         settingsScope: scope,
         projectName: snapshot.project?.name || "",
         globalApiProfile,
+        globalModel,
         globalParallelLimit,
         projectApiProfile,
+        projectModel,
         projectParallelLimit,
         // 作用域草稿随弹窗创建清空：只保存本次打开期间用户切走作用域时未提交的表单值。
         scopeDrafts: {},
@@ -7610,11 +7697,18 @@ function createEngine(api, options = {}) {
         overrideError: String(snapshot.settingsOverrideError?.message || ""),
         overrideErrorKey: String(snapshot.settingsOverrideError?.key || ""),
         effectiveApiProfile: normalizeApiProfile(settings.apiProfile),
+        effectiveModel: normalizeModel(settings.model),
         effectiveParallelLimit: normalizeParallelLimit(settings.parallelLimit),
         parallelLimit: scope === "project" ? projectParallelLimit ?? globalParallelLimit : globalParallelLimit,
         apiProfile: scope === "project" ? projectApiProfile ?? globalApiProfile : globalApiProfile,
+        // 模型跟随执行作用域：项目未覆盖时展示全局值。
+        model: scope === "project" ? projectModel ?? globalModel : globalModel,
         apiProfiles: [],
         apiProfilesState: "loading",
+        // 模型清单按需读取：展开模型下拉时才向宿主渠道拉取，避免每次打开设置都发网络请求。
+        models: [],
+        modelsState: "idle",
+        modelsProfile: "",
         autoFixAfterReview: baseline.autoFixAfterReview,
         autoCleanupAfterFix: baseline.autoCleanupAfterFix,
         autoCleanupAction: baseline.autoCleanupAction,
@@ -7646,6 +7740,8 @@ function createEngine(api, options = {}) {
             profileName: String(item?.profileName || "").trim(),
             displayName: typeof item?.displayName === "string" ? item.displayName.trim() : "",
             isActive: item?.isActive === true,
+            // 档案的主模型：模型下拉里用它说明「跟随供应商默认」会用哪个模型。
+            advancedModel: typeof item?.advancedModel === "string" ? item.advancedModel.trim() : "",
           }))
           .filter((item) => item.profileName);
         state = "ready";
@@ -7656,6 +7752,88 @@ function createEngine(api, options = {}) {
     const dialog = store.get().dialog;
     if (!dialog || dialog.type !== "settings") return;
     store.set({ dialog: { ...dialog, apiProfiles: profiles, apiProfilesState: state } });
+  }
+
+  // 模型清单对应的供应商：优先表单当前选择；项目作用域下空档案表示「跟随全局设置」，
+  // 会话实际发往全局绑定的档案，因此先回落全局档案，全部为空时才用宿主激活档案。
+  // 只按激活档案拉清单会列出另一个渠道的模型：用户选中后会话发往全局档案，模型可能不存在。
+  function settingsModelProfile(dialog) {
+    const selected = normalizeApiProfile(dialog?.apiProfile);
+    if (selected) return selected;
+    if (dialog?.settingsScope === "project") {
+      const bound = normalizeApiProfile(dialog.globalApiProfile);
+      if (bound) return bound;
+    }
+    const profiles = Array.isArray(dialog?.apiProfiles) ? dialog.apiProfiles : [];
+    const active = profiles.find((item) => item.isActive);
+    return active ? active.profileName : "";
+  }
+
+  // 按需读取渠道模型清单（宿主 apiModels 域会带着已保存凭据向服务商请求模型列表）。
+  // 同一供应商只读一次；域读取失败或渠道不返回清单时保持提示态，界面允许直接填写模型名。
+  async function ensureApiModels() {
+    const dialog = store.get().dialog;
+    if (!dialog || dialog.type !== "settings") return;
+    // 档案清单还没回来时无法确定渠道：等它加载完成后由界面再次触发。
+    if (dialog.apiProfilesState === "loading") return;
+    const profile = settingsModelProfile(dialog);
+    if (!profile) {
+      store.set({ dialog: { ...dialog, models: [], modelsState: "noprofile", modelsProfile: "" } });
+      return;
+    }
+    // 同一渠道已有结果或正在读取时不重复请求。
+    if (dialog.modelsProfile === profile && (dialog.modelsState === "loading" || dialog.modelsState === "ready")) {
+      return;
+    }
+    store.set({ dialog: { ...store.get().dialog, models: [], modelsState: "loading", modelsProfile: profile } });
+    let models = [];
+    let state = "error";
+    try {
+      const response = await api.metadata.get(["apiModels"], { params: { profileName: profile } });
+      const domain = response?.domains?.apiModels;
+      if (domain && Array.isArray(domain.models)) {
+        models = domain.models.map((item) => String(item || "").trim()).filter(Boolean);
+        state = "ready";
+      } else if (domain && domain.models === null) {
+        // models 为 null 表示本次拉取失败（网络、凭据或超时），不是「渠道没有模型」：
+        // 与异常同口径提示可手动填写，并允许重试。
+        state = "error";
+      }
+    } catch {
+      // 网络或宿主能力异常：保持 error，由界面提示可手动填写。
+    }
+    const current = store.get().dialog;
+    if (!current || current.type !== "settings") return;
+    // 读取期间渠道变了：丢弃这次结果，避免把旧渠道的清单挂到新选择上。
+    if (settingsModelProfile(current) !== profile) return;
+    store.set({ dialog: { ...current, models, modelsState: state, modelsProfile: profile } });
+  }
+
+  // 切换 API 供应商：档案与模型属于同一条渠道（与 clearInvalidApiProfile /
+  // createConversation 的回退口径一致），换渠道后旧模型一并清空，否则设置里会残留旧渠道
+  // 模型，会话能建成但首个回合失败。模型清单随渠道变化，同时清空旧清单并按新渠道读取一次。
+  function selectSettingsApiProfile(value) {
+    const dialog = store.get().dialog;
+    if (!dialog || dialog.type !== "settings") return;
+    const apiProfile = normalizeApiProfile(value);
+    if (apiProfile === normalizeApiProfile(dialog.apiProfile)) return;
+    const scope = dialog.settingsScope === "project" ? "project" : "global";
+    // 先写入 apiProfile：ensureApiModels 从 store 读取当前表单来判定渠道。
+    store.set({
+      dialog: {
+        ...dialog,
+        apiProfile,
+        // 表单模型回到「跟随供应商默认 / 跟随全局设置」：保存时按既有 patch 口径把空模型
+        // 写回（项目作用域即删除模型覆盖），不再下发旧渠道的模型名。
+        model: "",
+        models: [],
+        modelsState: "idle",
+        modelsProfile: "",
+        // 该作用域的模型草稿仍是旧渠道的编辑：一并丢弃，避免切走再切回时被填回表单。
+        scopeDrafts: dropScopeDraft(dialog.scopeDrafts, scope, "model"),
+      },
+    });
+    void ensureApiModels();
   }
 
   // 自定义提示词编辑弹窗：展示三类插槽的只读固定规则与可编辑附加要求。
@@ -7682,19 +7860,14 @@ function createEngine(api, options = {}) {
     });
   }
 
-  // 三个槽位内容完全一致才视为未改动，避免一次纯文本点击改写整份配置。
-  function sameCustomPrompts(a, b) {
-    return (
-      a?.enabled === b?.enabled && String(a?.text ?? "") === String(b?.text ?? "")
-    );
-  }
-
+  // 槽位比较与界面共用同一口径（settings.sameCustomPromptSlot），避免保存与
+  // 「未保存」判定分叉。
   async function savePromptsDialog(dialog) {
     const baseline = dialog.baseline || {};
     const patch = {};
     for (const slot of CUSTOM_PROMPT_SLOTS) {
       const next = normalizeCustomPromptSlot(dialog[slot]);
-      if (!sameCustomPrompts(next, baseline[slot])) {
+      if (!sameCustomPromptSlot(next, baseline[slot])) {
         patch[slot] = next;
       }
     }
@@ -7743,6 +7916,10 @@ function createEngine(api, options = {}) {
       if (normalizeApiProfile(dialog.apiProfile) !== normalizeApiProfile(dialog.globalApiProfile)) {
         globalPatch.apiProfile = normalizeApiProfile(dialog.apiProfile);
       }
+      // 模型同口径：空串表示「跟随供应商默认模型」，显式改回空串同样要提交。
+      if (normalizeModel(dialog.model) !== normalizeModel(dialog.globalModel)) {
+        globalPatch.model = normalizeModel(dialog.model);
+      }
     } else {
       // 项目侧 null 表示该项目此前没有覆盖该字段，表单初值就是全局值：
       // 只有用户把值改成与全局不同才需要新写一条覆盖。
@@ -7765,13 +7942,24 @@ function createEngine(api, options = {}) {
       const nextProfile = normalizeApiProfile(dialog.apiProfile);
       const hasProjectProfile = dialog.projectApiProfile !== null && dialog.projectApiProfile !== undefined;
       const projectProfile = hasProjectProfile ? normalizeApiProfile(dialog.projectApiProfile) : null;
+      // 项目未覆盖时表单展示全局值：选「跟随全局设置」（空串）与现状等价，不生成 patch。
       const profileChanged = hasProjectProfile
         ? nextProfile !== projectProfile
-        : nextProfile !== normalizeApiProfile(dialog.globalApiProfile);
+        : Boolean(nextProfile) && nextProfile !== normalizeApiProfile(dialog.globalApiProfile);
       // 项目作用域里的「跟随全局设置」= 删除这条覆盖：写入空串会被存储层归一化为
       // 「未覆盖」，从而回到全局层选定的档案；空串在会话创建时表示跟随宿主激活档案，
       // 不能当成项目覆盖保留下来。
       if (profileChanged) projectPatch.apiProfile = nextProfile;
+      // 模型与档案同口径：项目侧改成与全局不同的值才写覆盖；
+      // 改回空串（跟随供应商默认）时同样按「与全局值不同」判定，null 透传后被丢弃即清除覆盖。
+      const nextModel = normalizeModel(dialog.model);
+      const hasProjectModel = dialog.projectModel !== null && dialog.projectModel !== undefined;
+      const projectModel = hasProjectModel ? normalizeModel(dialog.projectModel) : null;
+      // 模型与档案同口径：项目未覆盖时空串同样表示「保持跟随全局」，不算改动。
+      const modelChanged = hasProjectModel
+        ? nextModel !== projectModel
+        : Boolean(nextModel) && nextModel !== normalizeModel(dialog.globalModel);
+      if (modelChanged) projectPatch.model = nextModel;
     }
     if (dialog.autoCleanupAfterFix !== baseline.autoCleanupAfterFix) {
       globalPatch.autoCleanupAfterFix = dialog.autoCleanupAfterFix;
@@ -7954,6 +8142,8 @@ function createEngine(api, options = {}) {
     setSettings,
     clearProjectExecutionOverride,
     updateDialog,
+    selectSettingsApiProfile,
+    ensureApiModels,
     confirmCleanupAll,
     confirmDialog,
     detachTracking,

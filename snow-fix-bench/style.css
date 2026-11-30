@@ -1583,6 +1583,11 @@
   overflow: hidden;
 }
 
+/* 设置页内容密度更高：比其它确认弹窗宽一档，减少说明文字被挤成多行。 */
+.fx-dialog.is-settings {
+  width: min(640px, 100%);
+}
+
 .fx-dialog-head {
   flex: none;
   display: flex;
@@ -1596,6 +1601,34 @@
 
 .fx-dialog-head b {
   font-weight: 650;
+}
+
+/* 标题与副标题：副标题说明写入范围，避免用户误判当前设置的作用域。 */
+.fx-dialog-head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.fx-dialog-head-main .fx-hint {
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+/* 错误条固定在标题下方、正文之外：长表单滚到底部保存失败时仍然可见。 */
+.fx-dialog-errorbar {
+  flex: none;
+  margin: 0;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid rgba(229, 72, 77, 0.28);
+  background: var(--fx-danger-soft);
+  color: var(--fx-danger);
+  font-size: 10.5px;
+  line-height: 1.55;
+  word-break: break-word;
 }
 
 .fx-dialog-body {
@@ -1945,7 +1978,7 @@
 .fx-settings {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .fx-settings-section {
@@ -1954,12 +1987,22 @@
   gap: 5px;
 }
 
+/* 分组标题：提升到可扫读的层级，并用细线把分组边界画出来。 */
 .fx-settings-section-title {
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--fx-text-3);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--fx-text-2);
+}
+
+.fx-settings-section-title::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--fx-line-soft);
 }
 
 /* 执行作用域：作用范围切换与当前生效值提示，位于执行分组卡片上方。 */
@@ -1993,7 +2036,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 9px 11px;
+  padding: 10px 12px;
 }
 
 .fx-setting + .fx-setting {
@@ -2059,6 +2102,7 @@
 .fx-settings-number {
   flex: none;
   width: 68px;
+  height: 28px;
   padding: 4px 6px;
   border: 1px solid var(--fx-line-soft);
   border-radius: var(--fx-r-sm);
@@ -2088,6 +2132,7 @@
   align-items: center;
   gap: 6px;
   width: 100%;
+  min-height: 28px;
   padding: 4px 6px;
   border: 1px solid var(--fx-line-soft);
   border-radius: var(--fx-r-sm);
@@ -2189,7 +2234,8 @@
   align-items: center;
   gap: 8px;
   flex: none;
-  padding: 5px 8px;
+  min-height: 30px;
+  padding: 6px 8px;
   border: none;
   border-radius: var(--fx-r-sm);
   background: transparent;
@@ -2334,8 +2380,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 24px;
+  padding: 2px 0;
   color: var(--fx-text-2);
-  font-size: 11px;
+  font-size: 11.5px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -2375,7 +2423,10 @@
 
 .fx-segment-item {
   position: relative;
-  padding: 3px 9px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 3px 10px;
   border-radius: 5px;
   color: var(--fx-text-3);
   font-size: 11px;
@@ -2415,9 +2466,158 @@
   box-shadow: 0 0 0 2px var(--focus-ring, rgba(79, 140, 255, 0.4));
 }
 
+/* 设置项说明：一句话摘要常显，完整解释按需展开（渐进披露）。 */
+.fx-setting-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fx-hint-toggle {
+  margin-left: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fx-accent-text);
+  font: inherit;
+  font-size: 10px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.fx-hint-toggle:hover {
+  color: var(--fx-text);
+}
+
+.fx-hint-toggle:focus-visible {
+  outline: none;
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px var(--focus-ring, rgba(79, 140, 255, 0.45));
+}
+
+.fx-hint-detail {
+  display: block;
+  padding-left: 8px;
+  border-left: 2px solid var(--fx-line-soft);
+  color: var(--fx-text-2);
+}
+
+.fx-hint.is-error {
+  color: var(--fx-danger);
+}
+
+.fx-settings-number.is-invalid {
+  border-color: var(--fx-danger);
+}
+
+/* 设置页底栏：左侧状态、右侧操作；放弃改动确认条位于同一区域上方。 */
+.fx-settings-foot-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fx-settings-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+}
+
+.fx-settings-foot .fx-dialog-actions {
+  margin-left: auto;
+}
+
+.fx-discard-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border: 1px solid rgba(229, 72, 77, 0.32);
+  border: 1px solid color-mix(in srgb, var(--fx-danger) 32%, transparent);
+  border-radius: var(--fx-r-sm);
+  background: var(--fx-danger-soft);
+}
+
+.fx-discard-bar .fx-hint {
+  flex: 1 1 auto;
+  color: var(--fx-danger);
+}
+
+/* 模型下拉的状态行：加载 / 读取失败 / 没有档案。 */
+.fx-profile-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--fx-r-sm);
+  background: rgba(128, 134, 146, 0.06);
+  background: color-mix(in srgb, var(--fx-surface-2) 60%, transparent);
+  color: var(--fx-text-3);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.fx-profile-state.is-error {
+  color: var(--fx-orange);
+}
+
+.fx-spin {
+  display: inline-flex;
+  animation: fx-spin 0.9s linear infinite;
+}
+
+@keyframes fx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.fx-combobox-foot {
+  padding: 2px 4px 0;
+}
+
+/* 键盘高亮当前行：与鼠标悬停区分开，方向键浏览时始终有明确落点。 */
+.fx-profile-row.is-active {
+  background: var(--fx-hover);
+  box-shadow: inset 0 0 0 1px var(--fx-line-soft);
+}
+
+/* 只剩一项时禁用的严重程度：弱化但不隐藏，避免用户以为勾选丢了。 */
+.fx-check-row.is-locked {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* ---------------- 窄面板适配 ---------------- */
 
 @container (max-width: 560px) {
+  /* 设置页在窄面板里铺满可用宽度：分段控件与下拉不再横向溢出。 */
+  .fx-dialog.is-settings {
+    width: 100%;
+    max-height: 96%;
+  }
+
+  .fx-combobox {
+    max-width: none;
+    width: 100%;
+  }
+
+  .fx-setting-head > .fx-combobox {
+    margin-left: 0;
+  }
+
+  .fx-settings-foot .fx-dialog-actions {
+    width: 100%;
+  }
+
+  .fx-settings-foot .fx-dialog-actions .fx-btn {
+    flex: 1;
+  }
+
   .fx-body {
     flex-direction: column;
   }

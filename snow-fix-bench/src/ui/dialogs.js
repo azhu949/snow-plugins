@@ -12,7 +12,16 @@ import {
   MAX_CUSTOM_PROMPT_CHARS,
 } from "../constants.js";
 import { normalizeSeverityScope } from "../parse.js";
-import { DEFAULT_REVIEW_MODE, REVIEW_MODES, normalizeCleanupSessionKinds } from "../settings.js";
+import {
+  DEFAULT_REVIEW_MODE,
+  REVIEW_MODES,
+  normalizeApiProfile,
+  normalizeCleanupSessionKinds,
+  normalizeModel,
+  normalizeParallelLimit,
+  normalizeReviewMode,
+  sameCustomPromptSlot,
+} from "../settings.js";
 import { defaultRulesForSlot } from "../prompts.js";
 import { isSessionBusy, isSessionPossiblyRunning, conversationCleanupGroups } from "../issues.js";
 
@@ -23,7 +32,57 @@ const CLEANUP_SESSION_LABEL_KEYS = {
   verify: "fx.cleanup.verifySession",
 };
 
-function DialogShell({ title, closeLabel, api, onClose, children, footer, error }) {
+// 弹窗外壳：统一键盘与焦点行为（Esc 关闭、Tab 焦点陷阱、关闭后还原焦点）。
+// 错误条固定在正文上方、不参与正文滚动：长表单滚到底部点保存失败时提示仍然可见。
+function DialogShell({ title, description, closeLabel, api, onClose, children, footer, error, variant }) {
+  const dialogRef = useRef(null);
+  const titleId = useId();
+  const descriptionId = useId();
+
+  // 打开期间锁定背景滚动，并把初始焦点交给对话框本身：读屏先播报标题，
+  // 也避免初始焦点落在关闭按钮上造成误触。
+  useEffect(() => {
+    const previouslyFocused = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    if (dialogRef.current) dialogRef.current.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      if (previouslyFocused && typeof previouslyFocused.focus === "function") {
+        previouslyFocused.focus();
+      }
+    };
+  }, []);
+
+  const handleKeyDown = (event) => {
+    // 下拉弹出层挂在 body 上：焦点在弹出层里时事件不会冒泡到这里，
+    // 由弹出层自行处理 Esc，不会同时关掉整个对话框。
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    if (event.key !== "Tab" || !dialogRef.current) return;
+    const focusable = Array.from(dialogRef.current.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+      (element) => element.getClientRects().length > 0,
+    );
+    if (!focusable.length) {
+      event.preventDefault();
+      dialogRef.current.focus();
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   return h(
     "div",
     {
@@ -34,20 +93,41 @@ function DialogShell({ title, closeLabel, api, onClose, children, footer, error 
     },
     h(
       "section",
-      { className: "fx-dialog", role: "dialog", "aria-modal": "true", "aria-label": title },
+      {
+        className: `fx-dialog${variant ? ` is-${variant}` : ""}`,
+        role: "dialog",
+        "aria-modal": "true",
+        "aria-labelledby": titleId,
+        "aria-describedby": description ? descriptionId : undefined,
+        tabIndex: -1,
+        ref: dialogRef,
+        onKeyDown: handleKeyDown,
+      },
       h(
         "header",
         { className: "fx-dialog-head" },
-        h("b", null, title),
-        h("button", { className: "fx-icon-btn", onClick: onClose, title: closeLabel }, iconEl(api, "X", 14)),
+        h(
+          "div",
+          { className: "fx-dialog-head-main" },
+          h("b", { id: titleId }, title),
+          description ? h("span", { id: descriptionId, className: "fx-hint" }, description) : null,
+        ),
+        h(
+          "button",
+          {
+            className: "fx-icon-btn",
+            onClick: onClose,
+            title: closeLabel,
+            "aria-label": closeLabel,
+            type: "button",
+          },
+          iconEl(api, "X", 14),
+        ),
       ),
-      h(
-        "div",
-        { className: "fx-dialog-body" },
-        error ? h("div", { className: "fx-error", role: "alert" }, error) : null,
-        children,
-      ),
-      h("footer", { className: "fx-dialog-foot" }, footer),
+      // 错误条在正文之外：不随表单滚动移出视野。
+      error ? h("div", { className: "fx-dialog-errorbar", role: "alert" }, error) : null,
+      h("div", { className: "fx-dialog-body" }, children),
+      footer ? h("footer", { className: "fx-dialog-foot" }, footer) : null,
     ),
   );
 }
@@ -1023,7 +1103,7 @@ function ApiProfilePicker({ dialog, engine, api, t, headRow }) {
 
   const pick = (value) => {
     setOpen(false);
-    engine.updateDialog({ apiProfile: value });
+    engine.selectSettingsApiProfile(value);
   };
 
   const row = (value, title, badge) =>
@@ -1073,7 +1153,8 @@ function ApiProfilePicker({ dialog, engine, api, t, headRow }) {
           "aria-haspopup": "listbox",
           "aria-expanded": open ? "true" : "false",
           // 清单为空但有绑定值时仍可打开：至少能选回「跟随全局设置」。
-          disabled: state === "loading" || (!profiles.length && !selected),
+          // 读取中不禁用触发器：否则已展开的下拉无法再次点击收起。
+          disabled: !profiles.length && !selected,
           onClick: () => setOpen(!open),
         },
         h(
@@ -1089,7 +1170,11 @@ function ApiProfilePicker({ dialog, engine, api, t, headRow }) {
       state === "error" ? h("span", { className: "fx-hint" }, t("fx.settings.apiProfilesFailed")) : null,
       ),
     ),
-    h("span", { className: "fx-hint" }, t("fx.settings.apiProfileHint")),
+    h(SettingHint, {
+      t,
+      text: t("fx.settings.apiProfileHint"),
+      detail: t("fx.settings.apiProfileHintDetail"),
+    }),
     open && popRect
       ? createPortal(
           h(
@@ -1153,8 +1238,456 @@ function ApiProfilePicker({ dialog, engine, api, t, headRow }) {
   );
 }
 
+// 设置项说明：一句话摘要常显，完整解释按需展开。
+// 长解释（并发副作用、自动化风险）不再挤占首屏，但也没有丢失。
+function SettingHint({ t, text, detail }) {
+  const [expanded, setExpanded] = useState(false);
+  return h(
+    "div",
+    { className: "fx-setting-hint" },
+    h(
+      "span",
+      { className: "fx-hint" },
+      text,
+      detail
+        ? h(
+            "button",
+            {
+              type: "button",
+              className: "fx-hint-toggle",
+              "aria-expanded": expanded ? "true" : "false",
+              // 说明按钮位于整行 label 内：不阻止默认行为会顺带切换同一行的开关。
+              onClick: (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                setExpanded(!expanded);
+              },
+            },
+            expanded ? t("fx.settings.less") : t("fx.settings.more"),
+          )
+        : null,
+    ),
+    expanded && detail ? h("span", { className: "fx-hint fx-hint-detail" }, detail) : null,
+  );
+}
+
+// 模型选择器：列出当前 API 供应商的可用模型（宿主 apiModels 域按渠道实时拉取），可搜索，
+// 也可直接输入清单外的模型名。模型是请求级参数：只影响新建会话的首个回合，不写回档案。
+function ModelPicker({ dialog, engine, api, t, headRow, scope }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [popRect, setPopRect] = useState(null);
+  const rootRef = useRef(null);
+  const triggerRef = useRef(null);
+  const popRef = useRef(null);
+  const searchRef = useRef(null);
+  const listRef = useRef(null);
+  const listId = useId();
+  const models = Array.isArray(dialog.models) ? dialog.models : [];
+  const state = dialog.modelsState || "idle";
+  const selected = String(dialog.model || "");
+  const search = query.trim();
+  const visible = search
+    ? models.filter((model) => model.toLowerCase().includes(search.toLowerCase()))
+    : models;
+  // 当前渠道的档案项：用来展示「跟随供应商默认」实际会用的模型名。
+  // 项目作用域的「跟随全局设置」实际使用全局绑定档案，因此默认模型名也按它取，
+  // 与引擎拉取模型清单的渠道保持一致。
+  const profiles = Array.isArray(dialog.apiProfiles) ? dialog.apiProfiles : [];
+  const selectedName = String(dialog.apiProfile || "").trim();
+  const followName = selectedName || (scope === "project" ? String(dialog.globalApiProfile || "").trim() : "");
+  const currentProfile =
+    profiles.find((profile) => profile.profileName === selectedName) ||
+    (followName ? profiles.find((profile) => profile.profileName === followName) : null) ||
+    profiles.find((profile) => profile.isActive) ||
+    null;
+  const defaultModel = currentProfile?.advancedModel || "";
+  // 空串的含义随作用域变化：全局作用域是「跟随供应商默认」；项目作用域是
+  // 「删除本项目覆盖、跟随全局设置」。文案必须分开，否则用户会以为选完会用到档案默认模型。
+  const followGlobal = scope === "project";
+  const followLabel = followGlobal ? t("fx.settings.modelFollowGlobal") : t("fx.settings.modelFollow");
+  const followBadge = followGlobal
+    ? dialog.globalModel
+      ? t("fx.settings.modelFollowGlobalBadge", { model: dialog.globalModel })
+      : t("fx.settings.modelFollowGlobalDefaultBadge")
+    : defaultModel
+      ? t("fx.settings.modelFollowBadge", { model: defaultModel })
+      : t("fx.settings.modelFollowDefaultBadge");
+  const triggerLabel = selected || followLabel;
+  // 已保存的模型不在清单里：保留选择并提示，不静默清空用户配置。
+  // 比较忽略大小写：手输大小写不同不应被判成失效模型。
+  const missing =
+    Boolean(selected) &&
+    state === "ready" &&
+    !models.some((model) => model.toLowerCase() === selected.toLowerCase());
+  // 搜索词不在清单里时可当作自定义模型名：渠道清单未必完整，也允许填不在清单中的模型。
+  const customHit =
+    search && !models.some((model) => model.toLowerCase() === search.toLowerCase())
+      ? search
+      : "";
+
+  // 键盘可选的完整序列：空值行 → 自定义名 → 过滤后的模型。
+  const options = [{ value: "", label: followLabel, badge: followBadge }];
+  if (customHit) {
+    options.push({
+      value: customHit,
+      label: t("fx.settings.modelUseCustom", { model: customHit }),
+      badge: t("fx.settings.modelCustomBadge"),
+    });
+  }
+  for (const model of visible) options.push({ value: model, label: model, badge: null });
+
+  useEffect(() => {
+    if (!open) return undefined;
+    setQuery("");
+    setActiveIndex(-1);
+    const measure = () => {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = Math.max(rect.width, 240);
+      const maxLeft = Math.max(0, window.innerWidth - width - 8);
+      // 搜索框 + 至多 8 行选项 + 状态行 + 底部提示的估算高度。
+      const estimatedHeight = 340;
+      const fitBelow = window.innerHeight - rect.bottom - 4;
+      const top =
+        fitBelow < estimatedHeight && rect.top > fitBelow
+          ? Math.max(8, rect.top - estimatedHeight - 4)
+          : rect.bottom + 4;
+      setPopRect({ top, left: Math.min(rect.left, maxLeft), width });
+    };
+    measure();
+    requestAnimationFrame(() => searchRef.current?.focus());
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure, true);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure, true);
+    };
+  }, [open]);
+
+  // 展开时按渠道拉取模型清单：引擎按供应商去重，已有结果或正在读取时不会重复请求。
+  // 依赖档案清单状态：打开下拉时档案可能还在读取，读完后自动补一次请求。
+  useEffect(() => {
+    if (!open) return;
+    void engine.ensureApiModels();
+  }, [open, engine, dialog.apiProfilesState]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPointerDown = (event) => {
+      const target = event.target;
+      if (rootRef.current?.contains(target) || popRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  // 搜索词变化或收起时重置高亮，避免下一次打开沿用旧的键盘位置。
+  useEffect(() => {
+    setActiveIndex(-1);
+  }, [query]);
+
+  // 高亮项始终滚动进可见区域：键盘浏览长清单时不会「选中了但看不到」。
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    const element = listRef.current?.querySelector(`[data-fx-option-index="${activeIndex}"]`);
+    element?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex]);
+
+  const pick = (value) => {
+    setOpen(false);
+    engine.updateDialog({ model: value });
+  };
+
+  const row = (option, index) =>
+    h(
+      "button",
+      {
+        type: "button",
+        id: `${listId}-${index}`,
+        className: [
+          "fx-profile-row",
+          selected === option.value ? "is-selected" : "",
+          activeIndex === index ? "is-active" : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        key: option.value || "__follow__",
+        role: "option",
+        "aria-selected": selected === option.value ? "true" : "false",
+        // 焦点留在搜索框：选项通过方向键 + Enter 操作，避免 Tab 逐个掠过整份清单。
+        tabIndex: -1,
+        "data-fx-option-index": index,
+        onMouseEnter: () => setActiveIndex(index),
+        onClick: () => pick(option.value),
+      },
+      h("span", { className: "fx-profile-row-label" }, option.label),
+      option.badge ? h("span", { className: "fx-profile-badge" }, option.badge) : null,
+      selected === option.value
+        ? h("span", { className: "fx-profile-check" }, iconEl(api, "Check", 12))
+        : null,
+    );
+
+  const handleSearchKeyDown = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+      return;
+    }
+    // Tab 收起下拉并回到触发器：下拉层挂在 body 末尾，放行默认 Tab 会让焦点
+    // 逃出模态弹窗，DialogShell 的焦点陷阱也收不到这次 keydown。
+    if (event.key === "Tab") {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!options.length) return;
+      setActiveIndex((current) => {
+        if (event.key === "ArrowDown") {
+          return current < 0 ? 0 : Math.min(options.length - 1, current + 1);
+        }
+        return current < 0 ? options.length - 1 : Math.max(0, current - 1);
+      });
+      return;
+    }
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if (activeIndex >= 0 && options[activeIndex]) {
+      pick(options[activeIndex].value);
+      return;
+    }
+    // 无高亮时只采用明确的输入目标：自定义模型名或唯一匹配项。
+    // 不能默认选第一行，否则在搜索框里按 Enter 会静默改回「跟随默认」。
+    if (customHit) {
+      pick(customHit);
+      return;
+    }
+    if (search && visible.length === 1) pick(visible[0]);
+  };
+
+  const stateRow =
+    state === "loading"
+      ? h(
+          "div",
+          { className: "fx-profile-state" },
+          h("span", { className: "fx-spin" }, iconEl(api, "Loader2", 12)),
+          h("span", null, t("fx.settings.modelsLoading")),
+        )
+      : state === "error"
+        ? h(
+            "div",
+            { className: "fx-profile-state is-error" },
+            h("span", null, t("fx.settings.modelsFailed")),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "fx-link",
+                onClick: () => void engine.ensureApiModels(),
+              },
+              t("fx.retry"),
+            ),
+          )
+        : state === "noprofile"
+          ? h("div", { className: "fx-profile-state" }, t("fx.settings.modelsNoProfile"))
+          : null;
+
+  // 未展开时也要说明失败原因：用户不知道需要展开才能重试。
+  const stateHint =
+    state === "noprofile"
+      ? t("fx.settings.modelsNoProfile")
+      : state === "error"
+        ? t("fx.settings.modelsFailed")
+        : null;
+
+  return h(
+    "div",
+    { className: "fx-setting is-stack" },
+    headRow(
+      t("fx.settings.model"),
+      h(
+        "div",
+        { className: "fx-combobox", ref: rootRef },
+        h(
+          "button",
+          {
+            type: "button",
+            className: "fx-combobox-trigger",
+            ref: triggerRef,
+            "aria-haspopup": "listbox",
+            "aria-expanded": open ? "true" : "false",
+            onClick: () => setOpen(!open),
+          },
+          h("span", { className: "fx-combobox-value", title: triggerLabel }, triggerLabel),
+          h("span", { className: `fx-combobox-caret ${open ? "is-open" : ""}` }, iconEl(api, "ChevronDown", 12)),
+        ),
+      ),
+    ),
+    h(SettingHint, {
+      t,
+      text: followGlobal ? t("fx.settings.modelHintProject") : t("fx.settings.modelHint"),
+      detail: t("fx.settings.modelHintDetail"),
+    }),
+    stateHint ? h("span", { className: "fx-hint" }, stateHint) : null,
+    open && popRect
+      ? createPortal(
+          h(
+            "div",
+            {
+              className: "fx-combobox-pop",
+              ref: popRef,
+              style: {
+                position: "fixed",
+                top: `${popRect.top}px`,
+                left: `${popRect.left}px`,
+                width: `${popRect.width}px`,
+              },
+            },
+            h("input", {
+              className: "fx-search fx-profile-search",
+              ref: searchRef,
+              type: "text",
+              role: "combobox",
+              placeholder: t("fx.settings.modelSearch"),
+              "aria-label": t("fx.settings.modelSearch"),
+              "aria-expanded": "true",
+              "aria-controls": listId,
+              "aria-autocomplete": "list",
+              "aria-activedescendant": activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined,
+              value: query,
+              onChange: (event) => setQuery(event.target.value),
+              onKeyDown: handleSearchKeyDown,
+            }),
+            stateRow,
+            h(
+              "div",
+              {
+                className: "fx-profile-list",
+                id: listId,
+                ref: listRef,
+                role: "listbox",
+                "aria-label": t("fx.settings.model"),
+              },
+              options.map((option, index) => row(option, index)),
+              state === "ready" && !models.length
+                ? h("div", { className: "fx-profile-empty fx-hint", key: "__empty__" }, t("fx.settings.modelEmpty"))
+                : null,
+              search && !visible.length && !customHit
+                ? h("div", { className: "fx-profile-empty fx-hint", key: "__no-hit__" }, t("fx.settings.modelNoHit"))
+                : null,
+            ),
+            h("div", { className: "fx-combobox-foot fx-hint" }, t("fx.settings.modelEnterHint")),
+          ),
+          document.body,
+        )
+      : null,
+    // 已保存的模型不在当前渠道清单里：说明它可能属于别的渠道，给出改回默认的入口。
+    missing
+      ? h(
+          "div",
+          { className: "fx-warn fx-settings-profile-missing" },
+          h(
+            "span",
+            { className: "fx-settings-profile-missing-text" },
+            t("fx.settings.modelMissing", { name: selected }),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "fx-btn small",
+              onClick: () => engine.updateDialog({ model: "" }),
+            },
+            followGlobal ? t("fx.settings.modelFollowGlobal") : t("fx.settings.modelClear"),
+          ),
+        )
+      : null,
+  );
+}
+
+// 设置页的「未保存」判定：口径必须与 engine.saveSettingsDialog 的提交规则一致，
+// 否则会出现「提示有改动但保存按钮报无需保存」或反过来的情况。
+function sameSeveritySelection(a, b) {
+  const left = normalizeSeverityScope(a);
+  const right = normalizeSeverityScope(b);
+  return left.length === right.length && left.every((item, index) => item === right[index]);
+}
+
+function hasPendingSettingsChanges(dialog) {
+  const baseline = dialog.baseline || {};
+  if (normalizeReviewMode(dialog.reviewMode) !== normalizeReviewMode(baseline.reviewMode)) return true;
+  if (Boolean(dialog.autoFixAfterReview) !== Boolean(baseline.autoFixAfterReview)) return true;
+  if (Boolean(dialog.autoCleanupAfterFix) !== Boolean(baseline.autoCleanupAfterFix)) return true;
+  if ((dialog.autoCleanupAction || "archive") !== (baseline.autoCleanupAction || "archive")) return true;
+  if (Boolean(dialog.verifyAfterFix) !== Boolean(baseline.verifyAfterFix)) return true;
+  if (Boolean(dialog.autoStageAfterFix) !== Boolean(baseline.autoStageAfterFix)) return true;
+  if (!sameSeveritySelection(dialog.issueSeverities, baseline.issueSeverities)) return true;
+  if (
+    normalizeCleanupSessionKinds(dialog.autoCleanupSessionKinds).join("|") !==
+    normalizeCleanupSessionKinds(baseline.autoCleanupSessionKinds).join("|")
+  ) {
+    return true;
+  }
+  const scope = dialog.settingsScope === "project" ? "project" : "global";
+  if (scope === "global") {
+    if (normalizeParallelLimit(dialog.parallelLimit) !== normalizeParallelLimit(dialog.globalParallelLimit)) return true;
+    if (normalizeApiProfile(dialog.apiProfile) !== normalizeApiProfile(dialog.globalApiProfile)) return true;
+    if (normalizeModel(dialog.model) !== normalizeModel(dialog.globalModel)) return true;
+    return false;
+  }
+  // 项目作用域：空并行上限表示删除覆盖、回到全局默认，不能按默认值比较。
+  const parallelRaw = dialog.parallelLimit;
+  const parallelFollowsGlobal = parallelRaw === "" || parallelRaw === null || parallelRaw === undefined;
+  const hasProjectParallel = dialog.projectParallelLimit !== null && dialog.projectParallelLimit !== undefined;
+  if (parallelFollowsGlobal) {
+    if (hasProjectParallel) return true;
+  } else if (hasProjectParallel) {
+    if (normalizeParallelLimit(parallelRaw) !== normalizeParallelLimit(dialog.projectParallelLimit)) return true;
+  } else if (normalizeParallelLimit(parallelRaw) !== normalizeParallelLimit(dialog.globalParallelLimit)) {
+    // 项目未覆盖时表单预填全局值：与全局值相同不算改动，保存也不会写入覆盖。
+    return true;
+  }
+  const nextProfile = normalizeApiProfile(dialog.apiProfile);
+  const hasProjectProfile = dialog.projectApiProfile !== null && dialog.projectApiProfile !== undefined;
+  if (hasProjectProfile) {
+    if (nextProfile !== normalizeApiProfile(dialog.projectApiProfile)) return true;
+  } else if (nextProfile && nextProfile !== normalizeApiProfile(dialog.globalApiProfile)) {
+    // 项目未覆盖时表单展示全局值；选「跟随全局设置」（空串）与现状等价，不算改动。
+    return true;
+  }
+  const nextModel = normalizeModel(dialog.model);
+  const hasProjectModel = dialog.projectModel !== null && dialog.projectModel !== undefined;
+  if (hasProjectModel) return nextModel !== normalizeModel(dialog.projectModel);
+  // 同上：未覆盖时选「跟随全局设置」不会改变生效模型。
+  return Boolean(nextModel) && nextModel !== normalizeModel(dialog.globalModel);
+}
+
+// 提示词弹窗的「未保存」判定：与 engine.savePromptsDialog 共用 sameCustomPromptSlot，
+// 三槽逐个比较，避免两处口径分叉或误按 Esc 静默丢弃整段编辑。
+function hasPendingPromptChanges(dialog) {
+  const baseline = dialog.baseline || {};
+  return CUSTOM_PROMPT_SLOTS.some((slot) => !sameCustomPromptSlot(dialog[slot], baseline[slot]));
+}
+
 function SettingsDialog({ dialog, engine, api, t }) {
   const [busy, setBusy] = useState(false);
+  // 关闭确认：直接丢弃未保存改动是设置页最常见的误操作，先给一次明确回退机会。
+  const [discardArmed, setDiscardArmed] = useState(false);
   const severities = Array.isArray(dialog.issueSeverities)
     ? dialog.issueSeverities
     : DEFAULT_ISSUE_SEVERITIES;
@@ -1162,10 +1695,11 @@ function SettingsDialog({ dialog, engine, api, t }) {
   const cleanupAction = dialog.autoCleanupAction || "archive";
   const cleanupSessionKinds = normalizeCleanupSessionKinds(dialog.autoCleanupSessionKinds);
   const reviewMode = dialog.reviewMode || DEFAULT_REVIEW_MODE;
-  // 执行作用域：全局默认对所有项目生效，仅当前项目只覆盖 API 供应商与并行上限。
+  // 执行作用域：全局默认对所有项目生效，仅当前项目只覆盖 API 供应商、模型与并行上限。
   const scope = dialog.settingsScope === "project" ? "project" : "global";
   const globalParallelLimit = dialog.globalParallelLimit ?? DEFAULT_PARALLEL_LIMIT;
   const globalApiProfile = typeof dialog.globalApiProfile === "string" ? dialog.globalApiProfile : "";
+  const globalModel = typeof dialog.globalModel === "string" ? dialog.globalModel : "";
   // null 表示该项目没有覆盖该字段：表单展示全局值，保存时才决定是否写入覆盖。
   const projectParallelLimit =
     dialog.projectParallelLimit === null || dialog.projectParallelLimit === undefined
@@ -1175,6 +1709,39 @@ function SettingsDialog({ dialog, engine, api, t }) {
     dialog.projectApiProfile === null || dialog.projectApiProfile === undefined
       ? null
       : dialog.projectApiProfile;
+  const projectModel =
+    dialog.projectModel === null || dialog.projectModel === undefined ? null : dialog.projectModel;
+
+  // 并行上限：空值合法（全局回退默认 / 项目沿用全局），其余必须是区间内的整数。
+  // 过去非法输入会被静默收敛成端点值，用户看到的数字与实际保存值不一致。
+  const parallelRaw = dialog.parallelLimit;
+  const parallelBlank = parallelRaw === "" || parallelRaw === null || parallelRaw === undefined;
+  const parallelNumber = Number(parallelRaw);
+  const parallelInvalid =
+    !parallelBlank &&
+    (!Number.isFinite(parallelNumber) ||
+      !Number.isInteger(parallelNumber) ||
+      parallelNumber < MIN_PARALLEL_LIMIT ||
+      parallelNumber > MAX_PARALLEL_LIMIT);
+  const parallelFollowHint = parallelBlank
+    ? scope === "project"
+      ? t("fx.settings.parallelFollowGlobal", { count: globalParallelLimit })
+      : t("fx.settings.parallelBlankDefault", { count: DEFAULT_PARALLEL_LIMIT })
+    : "";
+  const parallelError = parallelInvalid
+    ? t("fx.settings.parallelInvalid", { min: MIN_PARALLEL_LIMIT, max: MAX_PARALLEL_LIMIT })
+    : "";
+  const parallelId = useId();
+  const parallelDescId = useId();
+
+  const dirty = hasPendingSettingsChanges(dialog);
+  const projectName = String(dialog.projectName || "").trim();
+
+  // 编辑任何字段都收起「放弃改动」确认，避免确认条停留在已经变化的表单上。
+  const patch = (value) => {
+    setDiscardArmed(false);
+    engine.updateDialog(dialog.error ? { ...value, error: "" } : value);
+  };
 
   // 档案显示名：优先宿主的 displayName，取不到时回退档案名；空值表示跟随宿主激活档案。
   const profileLabel = (name) => {
@@ -1183,21 +1750,22 @@ function SettingsDialog({ dialog, engine, api, t }) {
     const found = (dialog.apiProfiles || []).find((item) => item.profileName === key);
     return found?.displayName || key;
   };
+  const effectiveModelLabel = dialog.effectiveModel ? dialog.effectiveModel : t("fx.settings.modelFollow");
 
   // 切换作用域时先暂存当前作用域的执行字段，再优先回填目标作用域的草稿：用户在某个
-  // 作用域里改了 API 供应商或并行上限还没保存就切走，切回时不能退回打开弹窗时的快照值。
+  // 作用域里改了 API 供应商、模型或并行上限还没保存就切走，切回时不能退回打开弹窗时的快照值。
   // 只有目标作用域还没有草稿时，才用快照值初始化（项目未覆盖的字段展示全局值，避免看到空值）。
   const switchScope = (nextScope) => {
     if (nextScope === scope) return;
     const drafts = dialog.scopeDrafts && typeof dialog.scopeDrafts === "object" ? dialog.scopeDrafts : {};
     const draft = drafts[nextScope];
     const toProject = nextScope === "project";
-    engine.updateDialog({
+    patch({
       settingsScope: nextScope,
       // 暂存与回填写在同一次 patch 里：updateDialog 是浅合并，分两次写会互相覆盖。
       scopeDrafts: {
         ...drafts,
-        [scope]: { parallelLimit: dialog.parallelLimit, apiProfile: dialog.apiProfile },
+        [scope]: { parallelLimit: dialog.parallelLimit, apiProfile: dialog.apiProfile, model: dialog.model },
       },
       // 草稿保留原始表单值（含空串表示「跟随全局」），因此按类型判断而不是按真值判断。
       parallelLimit:
@@ -1212,24 +1780,30 @@ function SettingsDialog({ dialog, engine, api, t }) {
           : toProject
             ? projectApiProfile ?? globalApiProfile
             : globalApiProfile,
+      model:
+        draft && typeof draft.model === "string"
+          ? draft.model
+          : toProject
+            ? projectModel ?? globalModel
+            : globalModel,
+      // 作用域切换后模型清单的渠道归属可能变化：清空旧清单，下次展开重新读取。
+      models: [],
+      modelsState: "idle",
+      modelsProfile: "",
     });
   };
 
-  // 名称行与常显说明：说明常驻可见，键盘、触屏与读屏用户无需悬停即可读到。
-  const nameRow = (label, hint) =>
-    h(
-      "span",
-      { className: "fx-setting-name-block" },
-      h("span", { className: "fx-setting-name" }, label),
-      h("span", { className: "fx-hint" }, hint),
-    );
-
-  // 整行都是 label：点标题或圆钮都能切换，说明常显在名称下方。
-  const switchRow = (label, hint, checked, onChange) =>
+  // 整行都是 label：点标题或圆钮都能切换。说明用渐进披露，首屏只留一句摘要。
+  const switchRow = (label, hint, detail, checked, onChange) =>
     h(
       "label",
       { className: "fx-setting is-toggle" },
-      h("span", { className: "fx-setting-main" }, nameRow(label, hint)),
+      h(
+        "span",
+        { className: "fx-setting-main" },
+        h("span", { className: "fx-setting-name" }, label),
+        h(SettingHint, { t, text: hint, detail }),
+      ),
       h(
         "span",
         { className: "fx-switch" },
@@ -1251,120 +1825,227 @@ function SettingsDialog({ dialog, engine, api, t }) {
       control,
     );
 
+  // 关闭前先确认：未保存的改动直接丢弃是设置页最高频的误操作。
+  const requestClose = () => {
+    if (busy) return;
+    if (!dirty) {
+      engine.closeDialog();
+      return;
+    }
+    setDiscardArmed(true);
+  };
+
   const body = h(
     "div",
     { className: "fx-settings" },
     // 设置读取失败时弹窗展示的是默认值：提示用户保存只会写入实际改动的项。
     dialog.loadFailed ? h("div", { className: "fx-warn" }, t("fx.settings.loadFailedNotice")) : null,
+    // 项目执行覆盖读取失败：生效值已回退到全局默认，必须说明原因，
+    // 否则用户会以为项目独立设置仍然生效。
+    dialog.overrideUnavailable
+      ? h(
+          "div",
+          { className: "fx-warn" },
+          t("fx.settings.overrideUnavailable", {
+            error: dialog.overrideError || "-",
+            key: dialog.overrideErrorKey || "-",
+          }),
+        )
+      : null,
+    // 一、作用范围：决定下面「执行」分组的写入目标。
+    h(
+      "section",
+      { className: "fx-settings-section" },
+      h("div", { className: "fx-settings-section-title" }, t("fx.settings.groupScope")),
+      h(
+        "div",
+        { className: "fx-settings-card" },
+        h(
+          "div",
+          { className: "fx-setting is-stack" },
+          h(
+            "div",
+            { className: "fx-setting-head" },
+            h(
+              "span",
+              { className: "fx-setting-name" },
+              t("fx.settings.scope"),
+            ),
+            h(
+              "div",
+              {
+                className: "fx-segment",
+                role: "radiogroup",
+                "aria-label": t("fx.settings.scope"),
+              },
+              [
+                { id: "global", label: t("fx.settings.scopeGlobal") },
+                { id: "project", label: t("fx.settings.scopeProject") },
+              ].map((item) =>
+                h(
+                  "label",
+                  {
+                    className: `fx-segment-item ${scope === item.id ? "is-active" : ""}`,
+                    key: item.id,
+                  },
+                  h("input", {
+                    type: "radio",
+                    name: "fx-settings-scope",
+                    checked: scope === item.id,
+                    onChange: () => switchScope(item.id),
+                  }),
+                  h("span", null, item.label),
+                ),
+              ),
+            ),
+          ),
+          h(SettingHint, {
+            t,
+            text: t("fx.settings.scopeHint"),
+            detail: t("fx.settings.scopeHintDetail"),
+          }),
+          h(
+            "span",
+            { className: "fx-hint fx-settings-scope-effective" },
+            // 项目覆盖读取失败时生效值就是全局默认：在生效值处直接说明，
+            // 不能让用户按「当前生效」的常规文案误以为项目独立设置仍然有效。
+            dialog.overrideUnavailable
+              ? t("fx.settings.scopeEffectiveUnavailable", {
+                  profile: profileLabel(dialog.effectiveApiProfile),
+                  model: effectiveModelLabel,
+                  count: dialog.effectiveParallelLimit ?? globalParallelLimit,
+                })
+              : t("fx.settings.scopeEffective", {
+                  profile: profileLabel(dialog.effectiveApiProfile),
+                  model: effectiveModelLabel,
+                  count: dialog.effectiveParallelLimit ?? globalParallelLimit,
+                }),
+          ),
+          // 全局作用域下说明项目侧状态；读取失败已由上方告警说明原因，这里不重复。
+          scope === "global" && !dialog.overrideUnavailable
+            ? h(
+                "span",
+                { className: "fx-hint" },
+                dialog.hasProjectOverride
+                  ? t("fx.settings.scopeGlobalActive")
+                  : t("fx.settings.scopeProjectNone"),
+              )
+            : null,
+          // 清除入口只在项目作用域且确有覆盖时出现：清除后回到完全跟随全局默认。
+          scope === "project" && dialog.hasProjectOverride
+            ? h(
+                "div",
+                { className: "fx-settings-scope-actions" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "fx-btn small ghost",
+                    disabled: busy,
+                    onClick: async () => {
+                      setBusy(true);
+                      // 重试前清掉上一轮的失败说明，与保存按钮重试时的口径一致。
+                      engine.updateDialog({ error: "" });
+                      try {
+                        await engine.clearProjectExecutionOverride();
+                        setDiscardArmed(false);
+                      } catch (error) {
+                        // 引擎出现未预期异常时也要在弹窗内留痕，避免点击毫无反馈。
+                        engine.updateDialog({ error: String(error?.message || error) });
+                      } finally {
+                        setBusy(false);
+                      }
+                    },
+                  },
+                  t("fx.settings.projectOverrideClear"),
+                ),
+              )
+            : null,
+        ),
+      ),
+    ),
+    // 二、执行：只有这三项支持按项目覆盖。
     h(
       "section",
       { className: "fx-settings-section" },
       h("div", { className: "fx-settings-section-title" }, t("fx.settings.groupExecution")),
-      // 项目执行覆盖读取失败：生效值已回退到全局默认，必须说明原因，
-      // 否则用户会以为项目独立设置仍然生效。
-      dialog.overrideUnavailable
-        ? h(
-            "div",
-            { className: "fx-warn" },
-            t("fx.settings.overrideUnavailable", {
-              error: dialog.overrideError || "-",
-              key: dialog.overrideErrorKey || "-",
-            }),
-          )
-        : null,
-      // 执行作用域：只有 API 供应商与并行上限可按项目覆盖，其它设置仍全局共享。
       h(
         "div",
-        { className: "fx-settings-scope" },
+        { className: "fx-settings-card" },
+        // API 供应商：可搜索下拉框，顺序与宿主全局设置的档案列表一致。
+        h(ApiProfilePicker, {
+          dialog,
+          engine,
+          api,
+          t,
+          headRow,
+        }),
+        // 模型：跟随当前渠道的可用模型清单，清单拉不到时可直接填写模型名。
+        h(ModelPicker, {
+          dialog,
+          engine,
+          api,
+          t,
+          headRow,
+          scope,
+        }),
         h(
           "div",
-          { className: "fx-setting-head" },
-          h("span", { className: "fx-setting-name" }, t("fx.settings.scope")),
+          { className: "fx-setting is-stack" },
           h(
             "div",
-            {
-              className: "fx-segment",
-              role: "radiogroup",
-              "aria-label": t("fx.settings.scope"),
-            },
-            [
-              { id: "global", label: t("fx.settings.scopeGlobal") },
-              { id: "project", label: t("fx.settings.scopeProject") },
-            ].map((item) =>
-              h(
-                "label",
-                {
-                  className: `fx-segment-item ${scope === item.id ? "is-active" : ""}`,
-                  key: item.id,
-                },
-                h("input", {
-                  type: "radio",
-                  name: "fx-settings-scope",
-                  checked: scope === item.id,
-                  onChange: () => switchScope(item.id),
-                }),
-                h("span", null, item.label),
-              ),
+            { className: "fx-setting-head" },
+            h(
+              "label",
+              { className: "fx-setting-name", for: parallelId },
+              t("fx.settings.parallel"),
             ),
+            h("input", {
+              id: parallelId,
+              className: `fx-settings-number${parallelInvalid ? " is-invalid" : ""}`,
+              type: "number",
+              min: MIN_PARALLEL_LIMIT,
+              max: MAX_PARALLEL_LIMIT,
+              step: 1,
+              inputMode: "numeric",
+              value: dialog.parallelLimit,
+              "aria-invalid": parallelInvalid ? "true" : "false",
+              "aria-describedby": parallelDescId,
+              onChange: (event) => patch({ parallelLimit: event.target.value }),
+            }),
           ),
+          h(SettingHint, {
+            t,
+            text: t("fx.settings.parallelHint"),
+            detail: t("fx.settings.parallelHintDetail"),
+          }),
+          h(
+            "span",
+            { id: parallelDescId, className: "fx-hint" },
+            t("fx.settings.parallelRange", {
+              min: MIN_PARALLEL_LIMIT,
+              max: MAX_PARALLEL_LIMIT,
+              default: DEFAULT_PARALLEL_LIMIT,
+            }),
+          ),
+          // 空值与非法值给出的结果完全不同：空值是「沿用」，非法值不能静默钳制。
+          parallelError
+            ? h("span", { className: "fx-hint is-error", role: "alert" }, parallelError)
+            : parallelFollowHint
+              ? h("span", { className: "fx-hint" }, parallelFollowHint)
+              : null,
         ),
-        h("span", { className: "fx-hint" }, t("fx.settings.scopeHint")),
-        h(
-          "span",
-          { className: "fx-hint fx-settings-scope-effective" },
-          // 项目覆盖读取失败时生效值就是全局默认：在生效值处直接说明，
-          // 不能让用户按「当前生效」的常规文案误以为项目独立设置仍然有效。
-          dialog.overrideUnavailable
-            ? t("fx.settings.scopeEffectiveUnavailable", {
-                profile: profileLabel(dialog.effectiveApiProfile),
-                count: dialog.effectiveParallelLimit ?? globalParallelLimit,
-              })
-            : t("fx.settings.scopeEffective", {
-                profile: profileLabel(dialog.effectiveApiProfile),
-                count: dialog.effectiveParallelLimit ?? globalParallelLimit,
-              }),
-        ),
-        // 全局作用域下说明项目侧状态：已有覆盖只提示「改的是全局默认」，没有覆盖则说明沿用全局。
-        // 读取失败已由顶部告警说明原因，这里不再提示「尚未设置独立参数」以免与事实矛盾。
-        scope === "global" && !dialog.overrideUnavailable
-          ? h(
-              "span",
-              { className: "fx-hint" },
-              dialog.hasProjectOverride
-                ? t("fx.settings.scopeGlobalActive")
-                : t("fx.settings.scopeProjectNone"),
-            )
-          : null,
-        // 清除入口只在项目作用域且确有覆盖时出现：清除后回到完全跟随全局默认。
-        scope === "project" && dialog.hasProjectOverride
-          ? h(
-              "div",
-              { className: "fx-settings-scope-actions" },
-              h(
-                "button",
-                {
-                  type: "button",
-                  className: "fx-btn small",
-                  disabled: busy,
-                  onClick: async () => {
-                    setBusy(true);
-                    // 重试前清掉上一轮的失败说明，与保存按钮重试时的口径一致。
-                    engine.updateDialog({ error: "" });
-                    try {
-                      await engine.clearProjectExecutionOverride();
-                    } catch (error) {
-                      // 引擎出现未预期异常时也要在弹窗内留痕，避免点击毫无反馈。
-                      engine.updateDialog({ error: String(error?.message || error) });
-                    } finally {
-                      setBusy(false);
-                    }
-                  },
-                },
-                t("fx.settings.projectOverrideClear"),
-              ),
-            )
-          : null,
       ),
+    ),
+    // 三、审查与修复：审查方式与严重度范围都是全局设置。
+    h(
+      "section",
+      { className: "fx-settings-section" },
+      h("div", { className: "fx-settings-section-title" }, t("fx.settings.groupReview")),
+      // 该分组不接受项目覆盖：项目作用域下必须写明写入范围，避免误以为只影响本项目。
+      scope === "project"
+        ? h("div", { className: "fx-hint" }, t("fx.settings.groupGlobalNote"))
+        : null,
       h(
         "div",
         { className: "fx-settings-card" },
@@ -1392,97 +2073,61 @@ function SettingsDialog({ dialog, engine, api, t }) {
                     type: "radio",
                     name: "fx-review-mode",
                     checked: reviewMode === mode,
-                    onChange: () => engine.updateDialog({ reviewMode: mode }),
+                    onChange: () => patch({ reviewMode: mode }),
                   }),
                   h("span", null, t(`fx.settings.reviewMode.${mode}`)),
                 ),
               ),
             ),
           ),
-          // 说明跨整行：右侧分段控件不再挤压文字宽度。
-          h("span", { className: "fx-hint" }, t("fx.settings.reviewModeHint")),
+          h(SettingHint, {
+            t,
+            text: t("fx.settings.reviewModeHint"),
+            detail: t("fx.settings.reviewModeHintDetail"),
+          }),
         ),
         h(
           "div",
-          { className: "fx-setting" },
+          { className: "fx-setting is-stack" },
+          headRow(t("fx.settings.severityScope"), null),
           h(
             "div",
-            { className: "fx-setting-main" },
-            h(
-              "label",
-              { className: "fx-setting-name", for: "fx-settings-parallel" },
-              t("fx.settings.parallel"),
-            ),
-            // 并行上限决定单次批量规模：说明常显，键盘与触屏用户都能直接读到。
-            h("span", { className: "fx-hint" }, t("fx.settings.parallelHint")),
-            h(
-              "span",
-              { className: "fx-hint" },
-              t("fx.settings.parallelRange", {
-                min: MIN_PARALLEL_LIMIT,
-                max: MAX_PARALLEL_LIMIT,
-                default: DEFAULT_PARALLEL_LIMIT,
-              }),
-            ),
+            { className: "fx-check-list" },
+            ISSUE_SEVERITIES.map((severity) => {
+              // 只剩一项时禁用取消：过去会立即被归一化回默认范围，看起来像点了没反应。
+              const locked = severities.length <= 1 && severities.includes(severity);
+              return h(
+                "label",
+                { className: `fx-check-row${locked ? " is-locked" : ""}`, key: severity },
+                h("input", {
+                  type: "checkbox",
+                  checked: severities.includes(severity),
+                  disabled: locked,
+                  title: locked ? t("fx.settings.severityLastKeep") : undefined,
+                  onChange: (event) => {
+                    const next = event.target.checked
+                      ? [...severities, severity]
+                      : severities.filter((item) => item !== severity);
+                    // 全部取消时 normalizeSeverityScope 会恢复默认范围，避免出现空清单。
+                    patch({ issueSeverities: normalizeSeverityScope(next) });
+                  },
+                }),
+                h("span", null, severityLabel(t, severity)),
+              );
+            }),
           ),
-          h("input", {
-            id: "fx-settings-parallel",
-            className: "fx-settings-number",
-            type: "number",
-            min: MIN_PARALLEL_LIMIT,
-            max: MAX_PARALLEL_LIMIT,
-            step: 1,
-            value: dialog.parallelLimit,
-            onChange: (event) => engine.updateDialog({ parallelLimit: event.target.value }),
-          }),
-        ),
-        // API 供应商：可搜索下拉框，顺序与宿主全局设置的档案列表一致。
-          h(ApiProfilePicker, {
-            dialog,
-            engine,
-            api,
+          severities.length <= 1
+            ? h("span", { className: "fx-hint" }, t("fx.settings.severityLastKeep"))
+            : null,
+          h(SettingHint, {
             t,
-            headRow,
+            text: t("fx.settings.severityScopeHint"),
+            detail: t("fx.settings.severityScopeHintDetail"),
           }),
-      ),
-    ),
-    h(
-      "section",
-      { className: "fx-settings-section" },
-      h("div", { className: "fx-settings-section-title" }, t("fx.settings.severityScope")),
-      // 该分组不接受项目覆盖：项目作用域下必须写明写入范围，避免误以为只影响本项目。
-      scope === "project"
-        ? h("div", { className: "fx-hint" }, t("fx.settings.groupGlobalNote"))
-        : null,
-      // 修复范围说明常显在分组标题下方：不依赖悬停即可读取。
-      h("div", { className: "fx-hint" }, t("fx.settings.severityScopeHint")),
-      h(
-        "div",
-        { className: "fx-settings-card" },
-        h(
-          "div",
-          { className: "fx-check-list" },
-          ISSUE_SEVERITIES.map((severity) =>
-            h(
-              "label",
-              { className: "fx-check-row", key: severity },
-              h("input", {
-                type: "checkbox",
-                checked: severities.includes(severity),
-                onChange: (event) => {
-                  const next = event.target.checked
-                    ? [...severities, severity]
-                    : severities.filter((item) => item !== severity);
-                  // 全部取消时 normalizeSeverityScope 会恢复默认范围，避免出现空清单。
-                  engine.updateDialog({ issueSeverities: normalizeSeverityScope(next) });
-                },
-              }),
-              h("span", null, severityLabel(t, severity)),
-            ),
-          ),
         ),
       ),
     ),
+    // 四、自动化：全部写入全局默认。
     h(
       "section",
       { className: "fx-settings-section" },
@@ -1497,26 +2142,30 @@ function SettingsDialog({ dialog, engine, api, t }) {
         switchRow(
           t("fx.settings.autoFix"),
           t("fx.settings.autoFixHint"),
+          t("fx.settings.autoFixHintDetail"),
           dialog.autoFixAfterReview,
-          (checked) => engine.updateDialog({ autoFixAfterReview: checked }),
+          (checked) => patch({ autoFixAfterReview: checked }),
         ),
         switchRow(
           t("fx.settings.verify"),
           t("fx.settings.verifyHint"),
+          t("fx.settings.verifyHintDetail"),
           dialog.verifyAfterFix,
-          (checked) => engine.updateDialog({ verifyAfterFix: checked }),
+          (checked) => patch({ verifyAfterFix: checked }),
         ),
         switchRow(
           t("fx.settings.stageAfterFix"),
           t("fx.settings.stageAfterFixHint"),
+          t("fx.settings.stageAfterFixHintDetail"),
           dialog.autoStageAfterFix === true,
-          (checked) => engine.updateDialog({ autoStageAfterFix: checked }),
+          (checked) => patch({ autoStageAfterFix: checked }),
         ),
         switchRow(
           t("fx.settings.autoCleanup"),
           t("fx.settings.autoCleanupHint"),
+          t("fx.settings.autoCleanupHintDetail"),
           dialog.autoCleanupAfterFix,
-          (checked) => engine.updateDialog({ autoCleanupAfterFix: checked }),
+          (checked) => patch({ autoCleanupAfterFix: checked }),
         ),
         autoCleanup
           ? h(
@@ -1551,7 +2200,7 @@ function SettingsDialog({ dialog, engine, api, t }) {
                       type: "radio",
                       name: "fx-auto-cleanup-action",
                       checked: cleanupAction === action,
-                      onChange: () => engine.updateDialog({ autoCleanupAction: action }),
+                      onChange: () => patch({ autoCleanupAction: action }),
                     }),
                     h(
                       "span",
@@ -1585,7 +2234,7 @@ function SettingsDialog({ dialog, engine, api, t }) {
                           const next = event.target.checked
                             ? [...cleanupSessionKinds, kind]
                             : cleanupSessionKinds.filter((item) => item !== kind);
-                          engine.updateDialog({
+                          patch({
                             autoCleanupSessionKinds: normalizeCleanupSessionKinds(next),
                           });
                         },
@@ -1595,8 +2244,11 @@ function SettingsDialog({ dialog, engine, api, t }) {
                   ),
                 ),
               ),
-              // 说明跨整行：会话范围说明较长，不能挤在复选框左侧的窄列里。
-              h("span", { className: "fx-hint" }, t("fx.settings.autoCleanupSessionsHint")),
+              h(SettingHint, {
+                t,
+                text: t("fx.settings.autoCleanupSessionsHint"),
+                detail: t("fx.settings.autoCleanupSessionsHintDetail"),
+              }),
             )
           : null,
       ),
@@ -1604,25 +2256,85 @@ function SettingsDialog({ dialog, engine, api, t }) {
   );
   const footer = h(
     "div",
-    { className: "fx-dialog-actions" },
-    h("button", { className: "fx-btn", onClick: () => engine.closeDialog() }, t("fx.settings.cancel")),
+    { className: "fx-settings-foot-wrap" },
+    // 未保存确认条：关闭动作只在用户明确选择「放弃改动」后才执行。
+    discardArmed
+      ? h(
+          "div",
+          { className: "fx-discard-bar", role: "alert" },
+          h("span", { className: "fx-hint" }, t("fx.settings.discardConfirm")),
+          h(
+            "button",
+            { type: "button", className: "fx-btn small", onClick: () => setDiscardArmed(false) },
+            t("fx.settings.keepEditing"),
+          ),
+          h(
+            "button",
+            { type: "button", className: "fx-btn small danger", onClick: () => engine.closeDialog() },
+            t("fx.settings.discard"),
+          ),
+        )
+      : null,
     h(
-      "button",
-      {
-        className: "fx-btn primary",
-        disabled: busy,
-        onClick: async () => {
-          setBusy(true);
-          await engine.confirmDialog();
-          setBusy(false);
-        },
-      },
-      t("fx.settings.save"),
+      "div",
+      { className: "fx-settings-foot" },
+      // 保存按钮不可用时要说明原因：无改动、输入非法、正在保存。
+      h(
+        "span",
+        { className: `fx-hint${parallelInvalid ? " is-error" : ""}`, role: "status", "aria-live": "polite" },
+        parallelInvalid
+          ? t("fx.settings.parallelInvalid", { min: MIN_PARALLEL_LIMIT, max: MAX_PARALLEL_LIMIT })
+          : dirty
+            ? t("fx.settings.unsaved")
+            : "",
+      ),
+      h(
+        "div",
+        { className: "fx-dialog-actions" },
+        h(
+          "button",
+          { type: "button", className: "fx-btn", disabled: busy, onClick: requestClose },
+          t("fx.settings.cancel"),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "fx-btn primary",
+            disabled: busy || parallelInvalid || !dirty,
+            onClick: async () => {
+              setBusy(true);
+              try {
+                await engine.confirmDialog();
+              } finally {
+                setBusy(false);
+              }
+            },
+          },
+          busy ? iconEl(api, "Loader2", 12, 1.9, "fx-spin") : null,
+          t(busy ? "fx.settings.saving" : "fx.settings.save"),
+        ),
+      ),
     ),
   );
   return h(
     DialogShell,
-    { title: t("fx.settings.title"), closeLabel: t("fx.close"), api, error: dialog.error, onClose: () => engine.closeDialog(), footer },
+    {
+      title: t("fx.settings.title"),
+      // 副标题直接说明写入范围，避免用户在错误的层级里改设置。
+      description:
+        scope === "project"
+          ? projectName
+            ? t("fx.settings.descProject", { project: projectName })
+            : t("fx.settings.scopeProject")
+          : t("fx.settings.descGlobal"),
+      closeLabel: t("fx.close"),
+      api,
+      error: dialog.error,
+      onClose: requestClose,
+      footer,
+      variant: "settings",
+    },
     body,
   );
 }
@@ -1657,7 +2369,10 @@ function Dialogs({ dialog, snapshot, engine, api, t }) {
 // 固定规则来自与构建函数同一份文案源，展示与实际注入内容不会漂移。
 function PromptsDialog({ dialog, engine, api, t }) {
   const [busy, setBusy] = useState(false);
+  // 关闭确认：单槽上限 2000 字符，误按 Esc 或点关闭会整段丢失本次编辑，先给一次回退机会。
+  const [discardArmed, setDiscardArmed] = useState(false);
   const [expanded, setExpanded] = useState(() => new Set());
+  const dirty = hasPendingPromptChanges(dialog);
   const toggleRules = (slot) => {
     setExpanded((current) => {
       const next = new Set(current);
@@ -1665,6 +2380,19 @@ function PromptsDialog({ dialog, engine, api, t }) {
       else next.add(slot);
       return next;
     });
+  };
+  // 编辑任何字段都收起「放弃改动」确认，避免确认条停留在已经变化的表单上。
+  const patchSlot = (slot, value) => {
+    setDiscardArmed(false);
+    engine.updateDialog({ [slot]: value });
+  };
+  const requestClose = () => {
+    if (busy) return;
+    if (!dirty) {
+      engine.closeDialog();
+      return;
+    }
+    setDiscardArmed(true);
   };
   const body = h(
     "div",
@@ -1692,9 +2420,7 @@ function PromptsDialog({ dialog, engine, api, t }) {
               checked: dialog[slot]?.enabled === true,
               "aria-label": t(`fx.prompts.slot.${slot}`),
               onChange: (event) =>
-                engine.updateDialog({
-                  [slot]: { ...dialog[slot], enabled: event.target.checked },
-                }),
+                patchSlot(slot, { ...dialog[slot], enabled: event.target.checked }),
             }),
             h("span", { className: "fx-switch-track", "aria-hidden": "true" }),
           ),
@@ -1707,9 +2433,7 @@ function PromptsDialog({ dialog, engine, api, t }) {
           maxLength: MAX_CUSTOM_PROMPT_CHARS,
           disabled: dialog[slot]?.enabled !== true,
           onChange: (event) =>
-            engine.updateDialog({
-              [slot]: { ...dialog[slot], text: event.target.value },
-            }),
+            patchSlot(slot, { ...dialog[slot], text: event.target.value }),
         }),
         h(
           "div",
@@ -1734,25 +2458,48 @@ function PromptsDialog({ dialog, engine, api, t }) {
   );
   const footer = h(
     "div",
-    { className: "fx-dialog-actions" },
-    h("button", { className: "fx-btn", onClick: () => engine.closeDialog() }, t("fx.settings.cancel")),
+    { className: "fx-settings-foot-wrap" },
+    // 未保存确认条：关闭动作只在用户明确选择「放弃改动」后才执行。
+    discardArmed
+      ? h(
+          "div",
+          { className: "fx-discard-bar", role: "alert" },
+          h("span", { className: "fx-hint" }, t("fx.settings.discardConfirm")),
+          h(
+            "button",
+            { type: "button", className: "fx-btn small", onClick: () => setDiscardArmed(false) },
+            t("fx.settings.keepEditing"),
+          ),
+          h(
+            "button",
+            { type: "button", className: "fx-btn small danger", onClick: () => engine.closeDialog() },
+            t("fx.settings.discard"),
+          ),
+        )
+      : null,
     h(
-      "button",
-      {
-        className: "fx-btn primary",
-        disabled: busy,
-        onClick: async () => {
-          setBusy(true);
-          await engine.confirmDialog();
-          setBusy(false);
+      "div",
+      { className: "fx-dialog-actions" },
+      h("button", { type: "button", className: "fx-btn", disabled: busy, onClick: requestClose }, t("fx.settings.cancel")),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "fx-btn primary",
+          disabled: busy || !dirty,
+          onClick: async () => {
+            setBusy(true);
+            await engine.confirmDialog();
+            setBusy(false);
+          },
         },
-      },
-      t("fx.settings.save"),
+        t("fx.settings.save"),
+      ),
     ),
   );
   return h(
     DialogShell,
-    { title: t("fx.prompts.title"), closeLabel: t("fx.close"), api, error: dialog.error, onClose: () => engine.closeDialog(), footer },
+    { title: t("fx.prompts.title"), closeLabel: t("fx.close"), api, error: dialog.error, onClose: requestClose, footer },
     body,
   );
 }
