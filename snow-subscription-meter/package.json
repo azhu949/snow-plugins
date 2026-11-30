@@ -1,0 +1,18 @@
+{
+  "name": "snow-subscription-meter",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Snow App 订阅余量：聊天输入栏常驻入口，悬停查看 Snow AI Router 订阅余量的客户端脚本插件",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node --check dist/snow-subscription-meter.user.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  },
+  "dependencies": {
+    "preact": "^10.29.8"
+  }
+}

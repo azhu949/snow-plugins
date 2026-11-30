@@ -1,0 +1,119 @@
+// GM_* 持久化：设置、access token 与最近一次成功快照。
+// 存储损坏时把原始值备份到 `<key>:corrupt` 并回退默认值，避免脚本启动失败。
+
+import { DEFAULT_SETTINGS, MAX_REFRESH_SEC, MIN_REFRESH_SEC, STORAGE_KEYS } from "./constants.js";
+
+function readRaw(key) {
+  try {
+    const raw = GM_getValue(key, "");
+    if (raw === null || raw === undefined || raw === "") return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function readJson(key) {
+  const raw = readRaw(key);
+  if (raw === null) return null;
+  if (typeof raw === "object") return raw;
+  try {
+    return JSON.parse(String(raw));
+  } catch {
+    try {
+      GM_setValue(`${key}:corrupt`, JSON.stringify({ storedAt: Date.now(), raw }));
+    } catch {
+      // 备份失败不影响主流程。
+    }
+    return null;
+  }
+}
+
+function writeJson(key, value) {
+  try {
+    GM_setValue(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clampRefresh(value) {
+  const seconds = Math.round(Number(value));
+  if (!Number.isFinite(seconds) || seconds <= 0) return DEFAULT_SETTINGS.refreshSec;
+  return Math.min(MAX_REFRESH_SEC, Math.max(MIN_REFRESH_SEC, seconds));
+}
+
+export function createStore() {
+  return {
+    readSettings() {
+      const stored = readJson(STORAGE_KEYS.settings);
+      const settings = stored && typeof stored === "object" ? stored : {};
+      return {
+        serverUrl: String(settings.serverUrl || DEFAULT_SETTINGS.serverUrl).trim() || DEFAULT_SETTINGS.serverUrl,
+        refreshSec: clampRefresh(settings.refreshSec ?? DEFAULT_SETTINGS.refreshSec),
+      };
+    },
+    writeSettings(patch) {
+      const current = this.readSettings();
+      const next = {
+        serverUrl:
+          patch && patch.serverUrl !== undefined
+            ? String(patch.serverUrl || DEFAULT_SETTINGS.serverUrl).trim() || DEFAULT_SETTINGS.serverUrl
+            : current.serverUrl,
+        refreshSec:
+          patch && patch.refreshSec !== undefined ? clampRefresh(patch.refreshSec) : current.refreshSec,
+      };
+      writeJson(STORAGE_KEYS.settings, next);
+      return next;
+    },
+    readToken() {
+      const raw = readRaw(STORAGE_KEYS.token);
+      return raw === null ? "" : String(raw).trim();
+    },
+    writeToken(token) {
+      try {
+        GM_setValue(STORAGE_KEYS.token, String(token || "").trim());
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    clearToken() {
+      try {
+        if (typeof GM_deleteValue === "function") GM_deleteValue(STORAGE_KEYS.token);
+        else GM_setValue(STORAGE_KEYS.token, "");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    readPinned() {
+      return readRaw(STORAGE_KEYS.pinned) === "1";
+    },
+    writePinned(pinned) {
+      try {
+        GM_setValue(STORAGE_KEYS.pinned, pinned ? "1" : "");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    readCache() {
+      const cached = readJson(STORAGE_KEYS.cache);
+      if (!cached || typeof cached !== "object" || !cached.snapshot) return null;
+      return cached;
+    },
+    writeCache(snapshot) {
+      return writeJson(STORAGE_KEYS.cache, { savedAt: Date.now(), snapshot });
+    },
+    clearCache() {
+      try {
+        if (typeof GM_deleteValue === "function") GM_deleteValue(STORAGE_KEYS.cache);
+        else GM_setValue(STORAGE_KEYS.cache, "");
+      } catch {
+        // 缓存清理失败不影响主流程。
+      }
+    },
+  };
+}
