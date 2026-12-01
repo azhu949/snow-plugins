@@ -1,7 +1,7 @@
 // GM_* 持久化：设置、access token 与最近一次成功快照。
 // 存储损坏时把原始值备份到 `<key>:corrupt` 并回退默认值，避免脚本启动失败。
 
-import { DEFAULT_SETTINGS, MAX_REFRESH_SEC, MIN_REFRESH_SEC, STORAGE_KEYS } from "./constants.js";
+import { ALERT_LEVELS, DEFAULT_SETTINGS, MAX_REFRESH_SEC, MIN_REFRESH_SEC, STORAGE_KEYS } from "./constants.js";
 
 function readRaw(key) {
   try {
@@ -52,6 +52,9 @@ export function createStore() {
       return {
         serverUrl: String(settings.serverUrl || DEFAULT_SETTINGS.serverUrl).trim() || DEFAULT_SETTINGS.serverUrl,
         refreshSec: clampRefresh(settings.refreshSec ?? DEFAULT_SETTINGS.refreshSec),
+        autoRefresh:
+          settings.autoRefresh === undefined ? DEFAULT_SETTINGS.autoRefresh : Boolean(settings.autoRefresh),
+        alertLevel: ALERT_LEVELS.includes(settings.alertLevel) ? settings.alertLevel : DEFAULT_SETTINGS.alertLevel,
       };
     },
     writeSettings(patch) {
@@ -63,6 +66,10 @@ export function createStore() {
             : current.serverUrl,
         refreshSec:
           patch && patch.refreshSec !== undefined ? clampRefresh(patch.refreshSec) : current.refreshSec,
+        autoRefresh:
+          patch && patch.autoRefresh !== undefined ? Boolean(patch.autoRefresh) : current.autoRefresh,
+        alertLevel:
+          patch && ALERT_LEVELS.includes(patch.alertLevel) ? patch.alertLevel : current.alertLevel,
       };
       writeJson(STORAGE_KEYS.settings, next);
       return next;
@@ -113,6 +120,42 @@ export function createStore() {
         else GM_setValue(STORAGE_KEYS.cache, "");
       } catch {
         // 缓存清理失败不影响主流程。
+      }
+    },
+    // 采样历史：结构非法时回退空表，避免旧版本或损坏数据影响预测。
+    readHistory() {
+      const stored = readJson(STORAGE_KEYS.history);
+      if (!stored || typeof stored !== "object" || !stored.windows || typeof stored.windows !== "object") {
+        return { updatedAt: 0, windows: {} };
+      }
+      return stored;
+    },
+    writeHistory(history) {
+      return writeJson(STORAGE_KEYS.history, history);
+    },
+    clearHistory() {
+      try {
+        if (typeof GM_deleteValue === "function") GM_deleteValue(STORAGE_KEYS.history);
+        else GM_setValue(STORAGE_KEYS.history, "");
+      } catch {
+        // 历史清理失败不影响主流程。
+      }
+    },
+    // 低余量提醒记录：结构形如 { [windowKey]: { start, level } }。
+    readAlerts() {
+      const stored = readJson(STORAGE_KEYS.alerts);
+      if (!stored || typeof stored !== "object") return {};
+      return stored;
+    },
+    writeAlerts(alerts) {
+      return writeJson(STORAGE_KEYS.alerts, alerts && typeof alerts === "object" ? alerts : {});
+    },
+    clearAlerts() {
+      try {
+        if (typeof GM_deleteValue === "function") GM_deleteValue(STORAGE_KEYS.alerts);
+        else GM_setValue(STORAGE_KEYS.alerts, "");
+      } catch {
+        // 提醒记录清理失败不影响主流程。
       }
     },
   };

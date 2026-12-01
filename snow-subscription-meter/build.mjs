@@ -30,7 +30,9 @@ try {
 
 const banner = `// ==UserScript==
 // @name         订阅余量
-// @name:en      Subscription Quota
+// @name:zh-CN    订阅余量
+// @name:zh-TW    訂閱餘量
+// @name:en       Subscription Quota
 // @namespace    com.snow.subscription-meter
 // @version      ${pkg.version}
 // @description  在聊天输入栏查看 Snow AI Router 订阅余量：悬停展开详情，未登录时点击登录
@@ -44,6 +46,7 @@ const banner = `// ==UserScript==
 // @grant        GM_setValue
 // @grant        GM_deleteValue
 // @grant        GM_addStyle
+// @grant        GM_setClipboard
 // @grant        GM_log
 // ==/UserScript==
 // ---------------------------------------------------------------------------

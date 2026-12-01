@@ -10,28 +10,8 @@ export function toNumber(value, fallback = 0) {
   return fallback;
 }
 
-const COMPACT_UNITS = [
-  { limit: 1e9, suffix: "B" },
-  { limit: 1e6, suffix: "M" },
-  { limit: 1e3, suffix: "K" },
-];
-
-/** 紧凑计数：59667904 → 59.7M；用于按钮与列表，精确值放到 title。 */
-export function compactNumber(value) {
-  const number = toNumber(value);
-  const abs = Math.abs(number);
-  for (const unit of COMPACT_UNITS) {
-    if (abs >= unit.limit) {
-      const scaled = number / unit.limit;
-      const digits = Math.abs(scaled) >= 100 ? 0 : 1;
-      return `${scaled.toFixed(digits).replace(/\.0$/, "")}${unit.suffix}`;
-    }
-  }
-  return String(Math.round(number));
-}
-
 export function fullNumber(value) {
-  return toNumber(value).toLocaleString("zh-CN");
+  return toNumber(value).toLocaleString();
 }
 
 /** 0.8231 → 82.3%。 */
@@ -41,12 +21,6 @@ export function formatPercent(ratio) {
   return `${percent.toFixed(digits).replace(/\.0+$/, "")}%`;
 }
 
-const dateFormatter = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
-
 const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
   minute: "2-digit",
@@ -54,25 +28,10 @@ const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
   hour12: false,
 });
 
-/** 秒级时间戳 → 本地日期；0 或非法值返回空串。 */
-export function formatDate(seconds) {
-  const value = toNumber(seconds);
-  if (value <= 0) return "";
-  return dateFormatter.format(new Date(value * 1000));
-}
-
 export function formatClock(milliseconds) {
   const value = toNumber(milliseconds);
   if (value <= 0) return "";
   return timeFormatter.format(new Date(value));
-}
-
-export function formatDateTime(seconds) {
-  const value = toNumber(seconds);
-  if (value <= 0) return "";
-  const date = dateFormatter.format(new Date(value * 1000));
-  const time = timeFormatter.format(new Date(value * 1000));
-  return `${date} ${time}`;
 }
 
 const DURATION_UNITS = [
@@ -82,8 +41,16 @@ const DURATION_UNITS = [
   { ms: 1000, key: "second" },
 ];
 
-/** 毫秒 → 「3 天 4 小时」这类中文时长；不足 1 秒返回空串。 */
-export function formatDuration(milliseconds) {
+// 默认使用中文单位；界面按语言传入 suffixes 覆盖（英文为 d/h/m/s）。
+const DEFAULT_DURATION_SUFFIX = Object.freeze({
+  day: " 天",
+  hour: " 小时",
+  minute: " 分钟",
+  second: " 秒",
+});
+
+/** 毫秒 → 「3 天 4 小时」这类时长；不足 1 秒返回空串。suffixes 用于切换语言单位。 */
+export function formatDuration(milliseconds, suffixes) {
   let rest = Math.max(0, Math.round(toNumber(milliseconds)));
   if (rest < 1000) return "";
   const parts = [];
@@ -91,23 +58,11 @@ export function formatDuration(milliseconds) {
     if (rest < unit.ms) continue;
     const count = Math.floor(rest / unit.ms);
     rest -= count * unit.ms;
-    parts.push(`${count}${durationUnitLabel(unit.key)}`);
+    const suffix = (suffixes && suffixes[unit.key]) || DEFAULT_DURATION_SUFFIX[unit.key];
+    parts.push(`${count}${suffix}`);
     if (parts.length === 2) break;
   }
   return parts.join(" ");
-}
-
-function durationUnitLabel(key) {
-  switch (key) {
-    case "day":
-      return " 天";
-    case "hour":
-      return " 小时";
-    case "minute":
-      return " 分钟";
-    default:
-      return " 秒";
-  }
 }
 
 /** 把配额窗口的 key 解析成可翻译的结构：weekly / daily / hourly / monthly / custom:<秒>。 */
@@ -125,32 +80,29 @@ export function parseWindowKey(rawKey) {
   return { kind: "other", seconds: 0, raw: key };
 }
 
-/** 配额窗口 key 的可读名称：weekly →「每周」，custom:18000 →「5 小时」。 */
-export function windowKeyLabel(t, key) {
+/** 配额窗口 key 的可读名称：weekly →「每周」，custom:18000 →「5 小时」。suffixes 用于切换语言单位。 */
+export function windowKeyLabel(t, key, suffixes) {
   const parsed = parseWindowKey(key);
   if (parsed.kind === "custom") {
-    return formatWindowSpan(parsed.seconds) || parsed.raw || t("window.unknown");
+    return formatWindowSpan(parsed.seconds, suffixes) || parsed.raw || t("window.unknown");
   }
   if (parsed.kind === "other") return parsed.raw || t("window.unknown");
   return t(`window.${parsed.kind}`);
 }
 
-/** 秒数 → 「5 小时」；用于自定义窗口。 */
-export function formatWindowSpan(seconds) {
+/** 秒数 → 「5 小时」；用于自定义窗口。suffixes 由调用方按语言传入。 */
+export function formatWindowSpan(seconds, suffixes) {
   const total = toNumber(seconds);
   if (total <= 0) return "";
-  if (total < 60) return `${Math.round(total)} 秒`;
-  if (total < 3600) return `${Math.round(total / 60)} 分钟`;
+  const unit = (key) => (suffixes && suffixes[key]) || DEFAULT_DURATION_SUFFIX[key];
+  if (total < 60) return `${Math.round(total)}${unit("second")}`;
+  if (total < 3600) return `${Math.round(total / 60)}${unit("minute")}`;
   if (total < 86400) {
     const hours = total / 3600;
-    return `${Number.isInteger(hours) ? hours : hours.toFixed(1)} 小时`;
+    return `${Number.isInteger(hours) ? hours : hours.toFixed(1)}${unit("hour")}`;
   }
   const days = total / 86400;
-  return `${Number.isInteger(days) ? days : days.toFixed(1)} 天`;
-}
-
-export function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
+  return `${Number.isInteger(days) ? days : days.toFixed(1)}${unit("day")}`;
 }
 
 /** quota 换算成货币数值；换算比例未知时返回 null，由调用方决定展示方式。 */
@@ -204,4 +156,12 @@ export function formatSlashDateTime(seconds) {
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${pad2(date.getHours())}:${pad2(
     date.getMinutes(),
   )}:${pad2(date.getSeconds())}`;
+}
+
+/** 紧凑时间：`12/6 21:21`，用于预测耗尽时间这类不需要年份和秒的位置。 */
+export function formatSlashDateTimeShort(seconds) {
+  const value = toNumber(seconds);
+  if (value <= 0) return "";
+  const date = new Date(value * 1000);
+  return `${date.getMonth() + 1}/${date.getDate()} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }

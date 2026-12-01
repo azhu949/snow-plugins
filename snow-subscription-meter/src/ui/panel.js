@@ -3,16 +3,19 @@
 import { h } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { normalizeServerUrl } from "../api.js";
-import { REFRESH_OPTIONS } from "../constants.js";
+import { ALERT_THRESHOLDS, MAX_REFRESH_SEC, MIN_REFRESH_SEC, REFRESH_OPTIONS } from "../constants.js";
 import {
   formatClock,
+  formatDuration,
   formatMoney,
   formatSlashDateTime,
+  formatSlashDateTimeShort,
   fullNumber,
   quotaToAmount,
   resolveCurrency,
   windowKeyLabel,
 } from "../format.js";
+import { durationSuffixes } from "../i18n.js";
 import { Icon } from "./icons.js";
 
 function statusLabel(t, status) {
@@ -24,6 +27,7 @@ function statusLabel(t, status) {
 function errorMessage(t, error) {
   if (!error) return "";
   if (error.code === "unauthorized") return t("error.unauthorized");
+  if (error.code === "rate-limit") return t("error.rateLimit");
   if (error.code === "http") return t("error.http", { status: error.status });
   if (error.code === "api") return t("error.api", { message: error.message });
   if (error.code === "network") return t("error.network", { message: error.message });
@@ -82,9 +86,35 @@ function PanelHeader({ t, title, onBack, onClose, children }) {
 }
 
 function MainView({ t, state, actions }) {
+  // 打开浮层期间每 30 秒重算一次预测剩余时长，倒计时不会停在刷新那一刻。
+  const [, setClockTick] = useState(0);
+  const [copied, setCopied] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [selectedId, setSelectedId] = useState("");
+  const copyTimer = useRef(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setClockTick((value) => value + 1), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+  useEffect(
+    () => () => {
+      if (copyTimer.current) window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+
   const { snapshot, error, refreshing, cachedAt } = state;
   const active = snapshot ? snapshot.active : null;
-  const plan = snapshot && snapshot.plan ? snapshot.plan : null;
+  const subscriptions = snapshot && Array.isArray(snapshot.subscriptions) ? snapshot.subscriptions : [];
+  // 选中的订阅：找不到时回退到当前生效的那条；预测数据只属于生效订阅。
+  // 缓存恢复后 subscriptions 里的副本与 active 已不是同一对象，副本上的预测可能是旧值，
+  // 因此选中当前生效订阅时直接以 active 作为展示对象。
+  const selected =
+    (selectedId && subscriptions.find((item) => String(item.id) === String(selectedId))) || null;
+  const shown =
+    selected && active && String(selected.id) === String(active.id) ? active : selected || active;
+  const shownIsActive = Boolean(active && shown && String(shown.id) === String(active.id));
+  const plan = shown && shown.plan ? shown.plan : null;
   // 展示口径：TOKENS 直接显示原始额度；其余按 quota_per_unit 换算成站点币种。
   const quotaPerUnit =
     snapshot && typeof snapshot.quotaPerUnit === "number" && snapshot.quotaPerUnit > 0
@@ -95,6 +125,8 @@ function MainView({ t, state, actions }) {
   const currency = resolveCurrency(displayType, plan ? plan.currency : "");
   // 换算比例未知时不输出金额，避免按错误除数展示。
   const amountsUnknown = !tokensMode && quotaPerUnit === null;
+  // 时长文案跟随界面语言：英文用 h/m，中文用「小时 / 分钟」。
+  const durationUnits = durationSuffixes(t);
   function amountText(quota) {
     if (tokensMode) return t("panel.tokens", { amount: fullNumber(quota) });
     const value = quotaToAmount(quota, quotaPerUnit);
@@ -102,10 +134,110 @@ function MainView({ t, state, actions }) {
   }
   // 快照可能来自几小时前的缓存：剩余天数与过期判断按当前时间重算，不直接用解析时的结果。
   const nowSeconds = Math.floor(Date.now() / 1000);
-  const secondsLeft = active && active.endTime > 0 ? active.endTime - nowSeconds : 0;
+  const secondsLeft = shown && shown.endTime > 0 ? shown.endTime - nowSeconds : 0;
   const daysLeft = secondsLeft > 0 ? Math.ceil(secondsLeft / 86400) : 0;
-  const expired = Boolean(active && active.endTime > 0 && secondsLeft <= 0);
+  const expired = Boolean(shown && shown.endTime > 0 && secondsLeft <= 0);
   const updated = formatClock(cachedAt);
+
+  // 令牌失效：即使还能展示旧快照，也要给一条直达重新登录的提示。
+  const authExpired = Boolean(error && error.code === "unauthorized");
+  // 超过两个刷新周期没有成功更新时，底部标注数据可能已过期。
+  const refreshMs = Math.max(30, Number(state.settings.refreshSec) || 300) * 1000;
+  const stale = Boolean(state.hasToken && cachedAt > 0 && Date.now() - cachedAt > refreshMs * 2);
+  // 订阅列表共用同一份计划表；缺失时退回订阅分组或计划号。
+  const knownPlans = snapshot && Array.isArray(snapshot.plans) ? snapshot.plans : [];
+  // 入口只统计可购计划；已购但已停用的计划仍保留在 knownPlans 供计划名与额度匹配。
+  const planList = knownPlans.filter((item) => item.enabled !== false);
+  const shownIndex = shown
+    ? subscriptions.findIndex((item) => String(item.id) === String(shown.id))
+    : -1;
+
+  function planTitleOf(subscription) {
+    const matched = knownPlans.find((item) => String(item.id) === String(subscription.planId));
+    if (matched && matched.title) return matched.title;
+    if (subscription.group) return subscription.group;
+    return t("panel.planFallback", { id: subscription.planId || subscription.id || "-" });
+  }
+
+  // 余量最低的窗口：顶部提示与复制摘要都以它为准。
+  function lowestRemainingWindow(target) {
+    if (!target || !Array.isArray(target.windows)) return null;
+    let lowest = null;
+    for (const item of target.windows) {
+      if (!item || typeof item.remainingPercent !== "number") continue;
+      if (!lowest || item.remainingPercent < lowest.remainingPercent) lowest = item;
+    }
+    return lowest;
+  }
+
+  const lowestWindow = lowestRemainingWindow(active);
+  // 提醒阈值跟随设置：normal 20%/10%，strict 30%/15%，off 时不显示提示。
+  const alertThresholds = ALERT_THRESHOLDS[state.settings.alertLevel];
+  // 低于阈值时常驻一条提示，配合入口的跨阈值脉冲。
+  const lowQuotaAlert =
+    lowestWindow && alertThresholds && lowestWindow.remainingPercent <= alertThresholds[0]
+      ? h(
+          "div",
+          { class: "sq-alert is-warn" },
+          h(Icon, { name: "AlertTriangle", size: 14 }),
+          h(
+            "span",
+            null,
+            t("panel.lowQuota", {
+              window: windowKeyLabel(t, lowestWindow.key, durationUnits),
+              percent: Math.round(lowestWindow.remainingPercent * 100),
+            }),
+          ),
+        )
+      : null;
+
+  function authAlert() {
+    if (!authExpired) return null;
+    return h(
+      "div",
+      { class: "sq-alert" },
+      h(Icon, { name: "AlertTriangle", size: 14 }),
+      h("span", null, t("panel.authExpired")),
+      h(
+        "button",
+        { type: "button", class: "sq-text-btn", onClick: () => actions.setView("login") },
+        t("panel.relogin"),
+      ),
+    );
+  }
+
+  // 复制摘要：各窗口剩余百分比 + 第一个带重置时间的窗口，方便贴给别人。
+  function summaryText() {
+    if (!shown) return "";
+    const parts = shown.windows
+      .map((item) => {
+        if (typeof item.remainingPercent !== "number") return "";
+        return `${windowKeyLabel(t, item.key, durationUnits)} ${Math.round(item.remainingPercent * 100)}%`;
+      })
+      .filter(Boolean);
+    const resetWindow = shown.windows.find(
+      (item) => item.endTime > 0 && typeof item.remainingPercent === "number",
+    );
+    if (resetWindow) {
+      parts.push(
+        t("panel.summaryReset", {
+          window: windowKeyLabel(t, resetWindow.key, durationUnits),
+          time: formatSlashDateTime(resetWindow.endTime),
+        }),
+      );
+    }
+    return parts.join(" · ");
+  }
+
+  async function copySummary() {
+    const text = summaryText();
+    if (!text) return;
+    const ok = await actions.copySummary(text);
+    if (!ok) return;
+    setCopied(true);
+    if (copyTimer.current) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
+  }
 
   if (!snapshot) {
     return h(
@@ -127,7 +259,7 @@ function MainView({ t, state, actions }) {
               null,
               error ? errorMessage(t, error) : state.hasToken ? t("panel.empty") : t("panel.signedOut"),
             ),
-            state.hasToken
+            state.hasToken && !authExpired
               ? h(
                   "button",
                   { type: "button", class: "sq-text-btn", onClick: () => void actions.refresh() },
@@ -136,16 +268,17 @@ function MainView({ t, state, actions }) {
               : h(
                   "button",
                   { type: "button", class: "sq-text-btn", onClick: () => actions.setView("login") },
-                  t("login.title"),
+                  authExpired ? t("panel.relogin") : t("login.title"),
                 ),
           ),
     );
   }
 
-  if (!active) {
+  if (!shown) {
     return h(
       "div",
       { class: "sq-body" },
+      authAlert(),
       h(
         "div",
         { class: "sq-placeholder" },
@@ -161,12 +294,17 @@ function MainView({ t, state, actions }) {
   }
 
   const planTitle =
-    (plan && plan.title) || active.group || t("panel.planFallback", { id: active.planId || active.id || "-" });
-  const totalUsedText = amountText(active.used);
+    (plan && plan.title) || shown.group || t("panel.planFallback", { id: shown.planId || shown.id || "-" });
+  const totalUsedText = amountText(shown.used);
+  // 到期前一周内给出续费引导：只跳转站点，不做任何写操作。
+  const renewSoon = Boolean(shown.endTime > 0 && secondsLeft <= 7 * 86400);
+  // 只有拿到剩余百分比才有可复制的摘要内容。
+  const canCopySummary = shown.windows.some((item) => typeof item.remainingPercent === "number");
 
   return h(
     "div",
     { class: "sq-body" },
+    authExpired ? authAlert() : lowQuotaAlert,
     h(
       "section",
       { class: `sq-hero${expired ? " is-expired" : ""}` },
@@ -175,9 +313,9 @@ function MainView({ t, state, actions }) {
         { class: "sq-hero-head" },
         h("span", { class: "sq-dot", "aria-hidden": "true" }),
         h("strong", { class: "sq-plan" }, planTitle),
-        h("span", { class: "sq-sub-id" }, `· ${t("panel.subscriptionId", { id: active.id })}`),
-        h("span", { class: "sq-badge" }, statusLabel(t, active.status)),
-        active.endTime > 0
+        h("span", { class: "sq-sub-id" }, `· ${t("panel.subscriptionId", { id: shown.id })}`),
+        h("span", { class: "sq-badge" }, statusLabel(t, shown.status)),
+        shown.endTime > 0
           ? h(
               "span",
               { class: "sq-days-left" },
@@ -185,31 +323,162 @@ function MainView({ t, state, actions }) {
             )
           : null,
       ),
-      active.endTime > 0
+      shown.endTime > 0
         ? h(
             "div",
             { class: "sq-period" },
             h(Icon, { name: "Clock", size: 12 }),
-            h("span", null, t("panel.until", { time: formatSlashDateTime(active.endTime) })),
+            h("span", null, t("panel.until", { time: formatSlashDateTime(shown.endTime) })),
           )
         : null,
     ),
+    renewSoon
+      ? h(
+          "div",
+          { class: `sq-renew${expired ? " is-expired" : ""}` },
+          h(Icon, { name: "ExternalLink", size: 12 }),
+          h(
+            "span",
+            null,
+            expired ? t("panel.expiredHint") : t("panel.renewHint", { days: daysLeft }),
+          ),
+          h(
+            "button",
+            { type: "button", class: "sq-text-btn", onClick: () => actions.openSite() },
+            t("panel.openSite"),
+          ),
+        )
+      : null,
+    subscriptions.length > 1
+      ? h(
+          "div",
+          { class: "sq-sub-switch" },
+          h(
+            "button",
+            {
+              type: "button",
+              class: "sq-sub-switch-btn",
+              "aria-expanded": pickerOpen ? "true" : "false",
+              onClick: () => setPickerOpen((value) => !value),
+            },
+            h(Icon, { name: "Layers", size: 13 }),
+            h(
+              "span",
+              null,
+              t("panel.switchSub", { current: shownIndex + 1, total: subscriptions.length }),
+            ),
+            h(Icon, { name: pickerOpen ? "ChevronUp" : "ChevronDown", size: 13 }),
+          ),
+          pickerOpen
+            ? h(
+                "div",
+                { class: "sq-sub-list" },
+                subscriptions.map((item, index) =>
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      key: `${String(item.id) || "sub"}-${index}`,
+                      class: `sq-sub-item${String(item.id) === String(shown.id) ? " is-current" : ""}`,
+                      onClick: () => {
+                        setSelectedId(String(item.id));
+                        setPickerOpen(false);
+                      },
+                    },
+                    h(
+                      "span",
+                      { class: "sq-sub-item-head" },
+                      h("span", { class: "sq-sub-item-plan" }, planTitleOf(item)),
+                      active && String(item.id) === String(active.id)
+                        ? h("span", { class: "sq-sub-item-tag" }, t("panel.currentPlan"))
+                        : null,
+                      h("span", { class: "sq-sub-item-status" }, statusLabel(t, item.status)),
+                    ),
+                    item.endTime > 0
+                      ? h(
+                          "span",
+                          { class: "sq-sub-item-meta" },
+                          t("panel.otherPeriod", {
+                            start: formatSlashDateTime(item.startTime) || "—",
+                            end: formatSlashDateTime(item.endTime),
+                          }),
+                        )
+                      : null,
+                    h(
+                      "span",
+                      { class: "sq-sub-item-meta" },
+                      t("panel.otherUsed", { amount: amountText(item.used) }),
+                    ),
+                  ),
+                ),
+              )
+            : null,
+        )
+      : null,
     h(
       "section",
       { class: "sq-windows" },
-      active.windows.length === 0
+      shown.windows.length === 0
         ? h("p", { class: "sq-muted" }, t("panel.windowNone"))
-        : active.windows.map((item) => {
+        : shown.windows.map((item) => {
             const usedText = amountText(item.used);
             const limitText = item.limit > 0 ? amountText(item.limit) : "";
             const remaining = item.remainingPercent === null ? null : Math.round(item.remainingPercent * 100);
+            // 预测只对当前生效订阅有意义：其它订阅没有采样历史。
+            const forecast = shownIsActive ? item.forecast || null : null;
+            // 用当前时间重算剩余时长：浮层停留时倒计时也会走。
+            const currentMs = Date.now();
+            const resetDuration =
+              item.endTime > 0 ? formatDuration(item.endTime * 1000 - currentMs, durationUnits) : "";
+            let forecastNode = null;
+            let forecastMeta = null;
+            if (forecast) {
+              if (forecast.exhausted) {
+                forecastNode = h("div", { class: "sq-window-forecast is-low" }, t("panel.forecastExhausted"));
+              } else if (typeof forecast.exhaustAt === "number" && forecast.exhaustAt > currentMs) {
+                const duration = formatDuration(forecast.exhaustAt - currentMs, durationUnits);
+                const time = formatSlashDateTimeShort(forecast.exhaustAt / 1000);
+                if (duration && time) {
+                  if (forecast.beforeReset) {
+                    forecastNode = h(
+                      "div",
+                      { class: "sq-window-forecast is-warn" },
+                      t("panel.forecastExhaust", { time, duration }),
+                    );
+                  } else if (forecast.resetKnown) {
+                    forecastNode = h("div", { class: "sq-window-forecast is-safe" }, t("panel.forecastSafe"));
+                  } else {
+                    forecastNode = h(
+                      "div",
+                      { class: "sq-window-forecast" },
+                      t("panel.forecastGeneric", { time }),
+                    );
+                  }
+                }
+              }
+              if (
+                forecastNode &&
+                !amountsUnknown &&
+                typeof forecast.ratePerHour === "number" &&
+                forecast.ratePerHour > 0
+              ) {
+                forecastMeta = h(
+                  "div",
+                  { class: "sq-window-forecast-meta" },
+                  t("panel.forecastMeta", {
+                    amount: amountText(forecast.ratePerHour),
+                    count: forecast.samples || 0,
+                  }),
+                );
+              }
+            }
             return h(
               "div",
               { class: "sq-window", key: `${item.key}-${item.startTime}` },
               h(
                 "div",
                 { class: "sq-window-head" },
-                h("span", { class: "sq-window-name" }, windowKeyLabel(t, item.key)),
+                h("span", { class: "sq-window-name" }, windowKeyLabel(t, item.key, durationUnits)),
                 h(
                   "span",
                   { class: "sq-window-amount" },
@@ -227,21 +496,128 @@ function MainView({ t, state, actions }) {
                 ? h(
                     "div",
                     { class: "sq-window-reset" },
-                    t("panel.nextReset", { time: formatSlashDateTime(item.endTime) }),
+                    resetDuration
+                      ? t("panel.nextResetIn", {
+                          time: formatSlashDateTime(item.endTime),
+                          duration: resetDuration,
+                        })
+                      : t("panel.nextReset", { time: formatSlashDateTime(item.endTime) }),
                   )
                 : null,
+              forecastNode,
+              forecastMeta,
               item.percentUsed === null ? null : h(QuotaBar, { value: item.percentUsed }),
             );
           }),
     ),
+    planList.length > 0 || (shown.windows.length > 0 && canCopySummary)
+      ? h(
+          "div",
+          { class: "sq-actions-row" },
+          planList.length > 0
+            ? h(
+                "button",
+                { type: "button", class: "sq-text-btn", onClick: () => actions.setView("plans") },
+                t("panel.viewPlans", { count: planList.length }),
+              )
+            : null,
+          shown.windows.length > 0 && canCopySummary
+            ? h(
+                "button",
+                { type: "button", class: "sq-text-btn", onClick: () => void copySummary() },
+                copied ? t("panel.copied") : t("panel.copySummary"),
+              )
+            : null,
+        )
+      : null,
     amountsUnknown ? h("p", { class: "sq-hint" }, t("panel.rateUnknown")) : null,
     error ? h("p", { class: "sq-inline-error" }, errorMessage(t, error)) : null,
     h(
       "footer",
       { class: "sq-foot" },
       h("span", null, updated ? t("panel.updated", { time: updated }) : ""),
+      stale ? h("span", { class: "sq-foot-warn" }, t("panel.stale")) : null,
       h("span", { class: "sq-foot-tag" }, t("panel.totalUsed", { amount: totalUsedText })),
     ),
+  );
+}
+
+// 所有套餐：展示 /api/subscription/plans 返回的全部可购买计划，与已购订阅无关。
+function PlansView({ t, state }) {
+  const snapshot = state.snapshot;
+  const plans =
+    snapshot && Array.isArray(snapshot.plans)
+      ? snapshot.plans.filter((item) => item.enabled !== false)
+      : [];
+  const activePlanId = snapshot && snapshot.active ? String(snapshot.active.planId) : "";
+  // 自定义窗口的时长单位跟随界面语言。
+  const durationUnits = durationSuffixes(t);
+  const [openId, setOpenId] = useState(plans[0] ? String(plans[0].id) : "");
+  const quotaPerUnit =
+    snapshot && typeof snapshot.quotaPerUnit === "number" && snapshot.quotaPerUnit > 0
+      ? snapshot.quotaPerUnit
+      : null;
+  const displayType = String((snapshot && snapshot.quotaDisplayType) || "").trim().toUpperCase();
+  const tokensMode = displayType === "TOKENS";
+
+  function limitText(plan, quota) {
+    if (tokensMode) return t("panel.tokens", { amount: fullNumber(quota) });
+    const value = quotaToAmount(quota, quotaPerUnit);
+    return value === null ? "—" : formatMoney(value, resolveCurrency(displayType, plan.currency));
+  }
+
+  function limitNode(plan, item, index) {
+    const key = item.period === "custom" ? `custom:${item.customSeconds}` : item.period;
+    return h(
+      "span",
+      { class: "sq-plan-limit", key: `${key}-${index}` },
+      h("span", { class: "sq-plan-limit-name" }, windowKeyLabel(t, key, durationUnits)),
+      h("span", { class: "sq-plan-limit-value" }, limitText(plan, item.amount)),
+    );
+  }
+
+  if (plans.length === 0) {
+    return h("div", { class: "sq-body" }, h("p", { class: "sq-muted" }, t("plans.empty")));
+  }
+
+  return h(
+    "div",
+    { class: "sq-body sq-plan-list" },
+    plans.map((plan) => {
+      const id = String(plan.id);
+      const isCurrent = id === activePlanId;
+      const open = id === openId;
+      const soldOut = plan.stockTotal > 0 && plan.stockSold >= plan.stockTotal;
+      // 价格缺失或为 0 时显示「—」，避免被误读成免费；币种与额度共用同一套兜底。
+      const priceCurrency = resolveCurrency(displayType, plan.currency);
+      const priceText = plan.priceAmount > 0 ? formatMoney(plan.priceAmount, priceCurrency) : "—";
+      return h(
+        "div",
+        { class: `sq-plan-item${open ? " is-open" : ""}`, key: id },
+        h(
+          "button",
+          {
+            type: "button",
+            class: "sq-plan-item-head",
+            "aria-expanded": open ? "true" : "false",
+            onClick: () => setOpenId(open ? "" : id),
+          },
+          h("span", { class: "sq-plan-item-title" }, plan.title || t("panel.planFallback", { id })),
+          isCurrent ? h("span", { class: "sq-plan-item-tag" }, t("plans.current")) : null,
+          soldOut ? h("span", { class: "sq-plan-item-sold" }, t("plans.soldOut")) : null,
+          h("span", { class: "sq-plan-item-price" }, priceText),
+          h(Icon, { name: open ? "ChevronUp" : "ChevronDown", size: 12 }),
+        ),
+        plan.subtitle ? h("p", { class: "sq-plan-item-subtitle" }, plan.subtitle) : null,
+        open
+          ? h(
+              "div",
+              { class: "sq-plan-item-limits" },
+              (plan.quotaLimits || []).map((item, index) => limitNode(plan, item, index)),
+            )
+          : null,
+      );
+    }),
   );
 }
 
@@ -437,6 +813,12 @@ function LoginView({ t, state, actions }) {
 function SettingsView({ t, state, actions }) {
   const [serverUrl, setServerUrl] = useState(state.settings.serverUrl);
   const [refreshSec, setRefreshSec] = useState(state.settings.refreshSec);
+  // 非预设值属于自定义间隔：回填到输入框，重进设置页时仍能看出当前间隔。
+  const [customSec, setCustomSec] = useState(() =>
+    REFRESH_OPTIONS.includes(state.settings.refreshSec) ? "" : String(state.settings.refreshSec),
+  );
+  const [autoRefresh, setAutoRefresh] = useState(state.settings.autoRefresh);
+  const [alertLevel, setAlertLevel] = useState(state.settings.alertLevel);
   const [formError, setFormError] = useState("");
   const [saved, setSaved] = useState(false);
   const [relogin, setRelogin] = useState(false);
@@ -454,10 +836,28 @@ function SettingsView({ t, state, actions }) {
       setFormError(t("login.invalidUrl"));
       return;
     }
+    // 自定义间隔优先；留空时沿用下拉选项。
+    let nextRefresh = refreshSec;
+    if (customSec.trim()) {
+      const parsed = Number(customSec);
+      if (!Number.isFinite(parsed) || parsed < MIN_REFRESH_SEC || parsed > MAX_REFRESH_SEC) {
+        setFormError(t("settings.invalidRefresh", { min: MIN_REFRESH_SEC, max: MAX_REFRESH_SEC }));
+        return;
+      }
+      nextRefresh = Math.round(parsed);
+    }
     setFormError("");
     // 地址变更会清空本机 token：保存后直接提示需要重新登录。
     const tokenWillClear = state.hasToken && normalized !== state.settings.serverUrl;
-    actions.saveSettings({ serverUrl: normalized, refreshSec });
+    actions.saveSettings({
+      serverUrl: normalized,
+      refreshSec: nextRefresh,
+      autoRefresh,
+      alertLevel,
+    });
+    // 表单状态与生效值对齐：下拉回显新间隔，自定义框按是否预设值填充或清空。
+    setRefreshSec(nextRefresh);
+    setCustomSec(REFRESH_OPTIONS.includes(nextRefresh) ? "" : String(nextRefresh));
     setSaved(true);
     setRelogin(tokenWillClear);
     window.setTimeout(() => {
@@ -482,19 +882,65 @@ function SettingsView({ t, state, actions }) {
     ),
     h(
       "label",
+      { class: "sq-check" },
+      h("input", {
+        type: "checkbox",
+        checked: autoRefresh,
+        onChange: (event) => setAutoRefresh(event.currentTarget.checked),
+      }),
+      h("span", null, t("settings.autoRefresh")),
+    ),
+    h(
+      "label",
       { class: "sq-field" },
       h("span", null, t("settings.refresh")),
       h(
         "select",
         {
           value: String(refreshSec),
-          onChange: (event) => setRefreshSec(Number(event.currentTarget.value)),
+          disabled: !autoRefresh,
+          onChange: (event) => {
+            setRefreshSec(Number(event.currentTarget.value));
+            // 改选预设即视为放弃自定义间隔：否则 submit 里旧的自定义秒数仍会覆盖下拉值。
+            setCustomSec("");
+          },
         },
         options.map((value) =>
           h("option", { value: String(value), key: value }, t("settings.refreshValue", { sec: value })),
         ),
       ),
     ),
+    h(
+      "label",
+      { class: "sq-field" },
+      h("span", null, t("settings.customRefresh")),
+      h("input", {
+        type: "number",
+        min: String(MIN_REFRESH_SEC),
+        max: String(MAX_REFRESH_SEC),
+        step: "30",
+        value: customSec,
+        placeholder: t("settings.customRefreshPlaceholder"),
+        disabled: !autoRefresh,
+        onInput: (event) => setCustomSec(event.currentTarget.value),
+      }),
+    ),
+    h(
+      "label",
+      { class: "sq-field" },
+      h("span", null, t("settings.alertLevel")),
+      h(
+        "select",
+        {
+          value: alertLevel,
+          onChange: (event) => setAlertLevel(event.currentTarget.value),
+        },
+        h("option", { value: "normal" }, t("settings.alertNormal")),
+        h("option", { value: "strict" }, t("settings.alertStrict")),
+        h("option", { value: "off" }, t("settings.alertOff")),
+      ),
+    ),
+    h("p", { class: "sq-hint" }, t("settings.urgentHint")),
     h("p", { class: "sq-hint" }, state.hasToken ? t("settings.serverChangeHint") : t("settings.mock")),
     formError ? h("p", { class: "sq-inline-error" }, formError) : null,
     h(
@@ -515,7 +961,13 @@ function SettingsView({ t, state, actions }) {
 
 export default function Panel({ t, state, view, actions, pinned, onTogglePin }) {
   const title =
-    view === "login" ? t("login.title") : view === "settings" ? t("settings.title") : t("panel.title");
+    view === "login"
+      ? t("login.title")
+      : view === "settings"
+        ? t("settings.title")
+        : view === "plans"
+          ? t("plans.title")
+          : t("panel.title");
   const back = view === "main" ? null : () => actions.setView("main");
   return h(
     "div",
@@ -585,6 +1037,8 @@ export default function Panel({ t, state, view, actions, pinned, onTogglePin }) 
       ? h(LoginView, { t, state, actions })
       : view === "settings"
         ? h(SettingsView, { t, state, actions })
-        : h(MainView, { t, state, actions }),
+        : view === "plans"
+          ? h(PlansView, { t, state })
+          : h(MainView, { t, state, actions }),
   );
 }

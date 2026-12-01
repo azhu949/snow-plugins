@@ -1,7 +1,13 @@
 // 顶栏余量控件：钉住后显示在宿主「检查点时间轴」左侧，点击即刷新。
-// 纯展示组件：数据来自引擎状态，刷新动作由脚本层注入。
+// 纯展示组件：数据来自引擎状态，刷新动作与悬停卡片的显隐由脚本层注入。
 import { h } from "preact";
-import { formatPercent, parseWindowKey, toNumber } from "../format.js";
+import {
+  formatPercent,
+  formatSlashDateTime,
+  formatSlashDateTimeShort,
+  parseWindowKey,
+  toNumber,
+} from "../format.js";
 import { Icon } from "./icons.js";
 
 // 余量分区阈值：低于 50% 转橙，低于 20% 转红。
@@ -35,62 +41,129 @@ function shortWindowLabel(t, key) {
   return t(SHORT_WINDOW_KEYS[parsed.kind]);
 }
 
-function usableWindows(active) {
-  if (!active || !Array.isArray(active.windows)) return [];
-  return active.windows.filter((item) => item && typeof item.remainingPercent === "number");
+// 窗口按周期从短到长排列：5 小时窗口排在周窗口之前；未知周期排最后。
+function windowRank(key) {
+  const seconds = parseWindowKey(key).seconds;
+  return seconds > 0 ? seconds : Number.MAX_SAFE_INTEGER;
 }
 
-export default function TopMeter({ t, state, onRefresh }) {
+function usableWindows(active) {
+  if (!active || !Array.isArray(active.windows)) return [];
+  return active.windows
+    .filter((item) => item && typeof item.remainingPercent === "number")
+    .sort((a, b) => windowRank(a.key) - windowRank(b.key));
+}
+
+// 各窗口余量节点：按钮与悬停卡片共用，顺序与配色保持一致。
+function windowNodes(t, windows) {
+  const nodes = [];
+  windows.forEach((item, index) => {
+    if (index > 0) nodes.push(h("span", { class: "sq-top-meter-sep", key: `sep-${index}` }, "·"));
+    const remaining = Math.max(0, Math.min(1, item.remainingPercent));
+    // 余量分三档着色：充足绿、偏紧橙、告急红。
+    const tone =
+      remaining < LOW_REMAINING ? " is-low" : remaining < MID_REMAINING ? " is-mid" : " is-high";
+    nodes.push(
+      h(
+        "span",
+        { class: "sq-top-meter-item", key: `${item.key}-${item.startTime}` },
+        h("span", { class: "sq-top-meter-name" }, shortWindowLabel(t, item.key)),
+        h("span", { class: `sq-top-meter-value${tone}` }, formatPercent(remaining)),
+      ),
+    );
+  });
+  return nodes;
+}
+
+// 无可用窗口时的单行状态文案；有窗口时返回空串，位置留给余量节点。
+function statusText(t, state, windows) {
+  if (!state.hasToken) return t("pin.signedOut");
+  if (windows.length > 0) return "";
+  if (state.snapshot) return t("pin.none");
+  return state.error && !state.refreshing ? t("pin.error") : t("pin.loading");
+}
+
+// 各窗口的下次重置时间：没有窗口结束时间的窗口跳过。
+function resetText(t, windows) {
+  const resets = windows
+    .map((item) => {
+      const time = formatSlashDateTime(item.endTime);
+      return time ? `${shortWindowLabel(t, item.key)} ${time}` : "";
+    })
+    .filter(Boolean);
+  return resets.length > 0 ? t("meter.nextReset", { time: resets.join(" · ") }) : "";
+}
+
+// 最早会提前耗尽的窗口：只在悬停卡片里给一句预警，避免顶栏按钮变长。
+function forecastText(t, windows) {
+  const exhausted = windows.find((item) => item.forecast && item.forecast.exhausted);
+  if (exhausted) return t("meter.forecastExhausted", { window: shortWindowLabel(t, exhausted.key) });
+  const candidates = windows
+    .filter(
+      (item) =>
+        item.forecast &&
+        item.forecast.beforeReset &&
+        typeof item.forecast.exhaustAt === "number" &&
+        item.forecast.exhaustAt > Date.now(),
+    )
+    .sort((a, b) => a.forecast.exhaustAt - b.forecast.exhaustAt);
+  if (candidates.length === 0) return "";
+  const alert = candidates[0];
+  const time = formatSlashDateTimeShort(alert.forecast.exhaustAt / 1000);
+  if (!time) return t("meter.forecastExhausted", { window: shortWindowLabel(t, alert.key) });
+  return t("meter.forecast", { window: shortWindowLabel(t, alert.key), time });
+}
+
+export default function TopMeter({ t, state, onRefresh, onHoverChange }) {
   const snapshot = state.snapshot;
   const active = snapshot ? snapshot.active : null;
   const windows = usableWindows(active);
-  const children = [h(Icon, { name: "RefreshCw", size: 12, key: "icon" })];
-
-  if (!state.hasToken) {
-    children.push(h("span", { class: "sq-top-meter-text", key: "text" }, t("pin.signedOut")));
-  } else if (windows.length === 0) {
-    const text = snapshot
-      ? t("pin.none")
-      : state.error && !state.refreshing
-        ? t("pin.error")
-        : t("pin.loading");
-    children.push(h("span", { class: "sq-top-meter-text", key: "text" }, text));
-  } else {
-    windows.forEach((item, index) => {
-      if (index > 0) children.push(h("span", { class: "sq-top-meter-sep", key: `sep-${index}` }, "·"));
-      const remaining = Math.max(0, Math.min(1, item.remainingPercent));
-      // 余量分三档着色：充足绿、偏紧橙、告急红。
-      const tone =
-        remaining < LOW_REMAINING ? " is-low" : remaining < MID_REMAINING ? " is-mid" : " is-high";
-      children.push(
-        h(
-          "span",
-          { class: "sq-top-meter-item", key: `${item.key}-${item.startTime}` },
-          h("span", { class: "sq-top-meter-name" }, shortWindowLabel(t, item.key)),
-          h(
-            "span",
-            { class: `sq-top-meter-value${tone}` },
-            formatPercent(remaining),
-          ),
-        ),
-      );
-    });
-  }
-
-  const detail = windows.map(
-    (item) => `${shortWindowLabel(t, item.key)} ${formatPercent(item.remainingPercent)}`,
-  );
-  const label = detail.length > 0 ? `${t("meter.refresh")} · ${detail.join(" · ")}` : t("meter.refresh");
+  const text = statusText(t, state, windows);
+  const forecast = forecastText(t, windows);
+  const label = [
+    t("meter.refresh"),
+    windows
+      .map((item) => `${shortWindowLabel(t, item.key)} ${formatPercent(item.remainingPercent)}`)
+      .join(" · "),
+    resetText(t, windows),
+    forecast,
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   return h(
     "button",
     {
       type: "button",
       class: `sq-top-meter${state.refreshing ? " is-refreshing" : ""}`,
-      title: label,
       "aria-label": label,
       onClick: onRefresh,
+      onMouseEnter: (event) => onHoverChange(true, event.currentTarget),
+      onMouseLeave: () => onHoverChange(false, null),
+      onFocus: (event) => onHoverChange(true, event.currentTarget),
+      onBlur: () => onHoverChange(false, null),
     },
-    children,
+    h(Icon, { name: "RefreshCw", size: 12, key: "icon" }),
+    text ? h("span", { class: "sq-top-meter-text", key: "text" }, text) : windowNodes(t, windows),
+  );
+}
+
+// 悬停卡片：沿用浮层的卡片外观，只列各窗口余量与下次重置时间。
+export function MeterTip({ t, state }) {
+  const snapshot = state.snapshot;
+  const active = snapshot ? snapshot.active : null;
+  const windows = usableWindows(active);
+  const text = statusText(t, state, windows);
+  const reset = resetText(t, windows);
+  const forecast = forecastText(t, windows);
+
+  return h(
+    "div",
+    { class: "sq-meter-tip", role: "tooltip" },
+    text
+      ? h("div", { class: "sq-meter-tip-status", key: "status" }, text)
+      : h("div", { class: "sq-meter-tip-row", key: "row" }, windowNodes(t, windows)),
+    reset ? h("div", { class: "sq-meter-tip-reset", key: "reset" }, reset) : null,
+    forecast ? h("div", { class: "sq-meter-tip-forecast", key: "forecast" }, forecast) : null,
   );
 }

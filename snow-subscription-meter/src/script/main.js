@@ -4,6 +4,7 @@
 // 浮层挂在 body 下（fixed 定位），避开工具体积与 toolbar 的层级影响。
 import { h, render } from "preact";
 import {
+  ALERT_THRESHOLDS,
   HOVER_CLOSE_DELAY_MS,
   HOVER_OPEN_DELAY_MS,
   LAUNCHER_CLASS,
@@ -21,7 +22,7 @@ import { createT } from "../i18n.js";
 import { createStore } from "../store.js";
 import { iconMarkup } from "../ui/icons.js";
 import Panel from "../ui/panel.js";
-import TopMeter from "../ui/top-meter.js";
+import TopMeter, { MeterTip } from "../ui/top-meter.js";
 import styles from "../../style.css";
 
 const CHAT_INPUT_ANCHOR = '[data-snow-anchor="chat.input"]';
@@ -158,6 +159,12 @@ function mount() {
   meterHost.className = "sq-top-meter-host";
   meterHost.hidden = true;
 
+  // 悬停卡片挂在 body 下用 fixed 定位，避免被顶栏的溢出与层级裁切。
+  const meterTipHost = document.createElement("div");
+  meterTipHost.className = "sq-meter-tip-host";
+  meterTipHost.hidden = true;
+  document.body.append(meterTipHost);
+
   let view = "main";
   let pinned = false;
   let pinnedStrip = store.readPinned();
@@ -182,6 +189,33 @@ function mount() {
             pinned = true;
             renderPanel();
             positionPanel();
+          },
+          // 只跳转站点页面，不做任何写操作（续费 / 重置仍在站点完成）。
+          openSite: () => {
+            const { serverUrl } = engine.getState().settings;
+            try {
+              window.open(`${serverUrl}/profile`, "_blank", "noopener,noreferrer");
+            } catch {
+              // 打开失败时用户可手动访问站点。
+            }
+          },
+          // 复制摘要：优先用脚本剪贴板能力，回退到 navigator.clipboard。
+          copySummary: async (text) => {
+            const value = String(text || "");
+            if (!value) return false;
+            try {
+              if (typeof GM_setClipboard === "function") {
+                GM_setClipboard(value);
+                return true;
+              }
+              if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+                await navigator.clipboard.writeText(value);
+                return true;
+              }
+            } catch {
+              // 复制失败时由界面保持原按钮文案。
+            }
+            return false;
           },
           close: () => closePanel(true),
         },
@@ -236,15 +270,19 @@ function mount() {
 
   function updateLauncher() {
     const state = engine.getState();
+    // 令牌失效时即使还有旧快照，入口也要保留错误态，提示用户重新登录。
+    const authError = Boolean(state.error && state.error.code === "unauthorized");
     button.classList.toggle("is-signed-out", !state.hasToken);
     button.classList.toggle("is-loading", state.refreshing);
-    button.classList.toggle("is-error", Boolean(state.error) && !state.snapshot);
+    button.classList.toggle("is-error", Boolean(state.error) && (!state.snapshot || authError));
     button.classList.toggle("is-open", !panelHost.hidden);
     let label = t("launcher.detail");
     if (!state.hasToken) {
       label = t("launcher.signedOut");
     } else if (state.refreshing && !state.snapshot) {
       label = t("launcher.loading");
+    } else if (authError) {
+      label = t("launcher.expired");
     } else if (state.error && !state.snapshot) {
       label = t("launcher.error");
     } else if (state.snapshot && state.snapshot.active) {
@@ -265,10 +303,65 @@ function mount() {
     button.setAttribute("aria-expanded", panelHost.hidden ? "false" : "true");
   }
 
+  // 低余量提醒：同一窗口周期内，20% / 10% 两档各只提醒一次。
+  let pulseTimer = 0;
+
+  function pulseLauncher() {
+    button.classList.remove("is-pulse");
+    // 强制回流：连续两次跨越阈值也能重新触发动画。
+    void button.offsetWidth;
+    button.classList.add("is-pulse");
+    if (pulseTimer) clearTimeout(pulseTimer);
+    pulseTimer = window.setTimeout(() => {
+      pulseTimer = 0;
+      button.classList.remove("is-pulse");
+    }, 3200);
+  }
+
+  function evaluateAlerts(state) {
+    const active = state.snapshot ? state.snapshot.active : null;
+    if (!active || !Array.isArray(active.windows)) return;
+    let lowest = null;
+    for (const item of active.windows) {
+      if (!item || typeof item.remainingPercent !== "number") continue;
+      if (!lowest || item.remainingPercent < lowest.remainingPercent) lowest = item;
+    }
+    if (!lowest) return;
+    // 提醒档位来自设置：normal 20%/10%，strict 30%/15%，off 关闭。
+    const thresholds = ALERT_THRESHOLDS[state.settings.alertLevel];
+    if (!thresholds) return;
+    const [high, low] = thresholds;
+    const level = lowest.remainingPercent <= low ? low : lowest.remainingPercent <= high ? high : 0;
+    if (!level) return;
+    const alerts = store.readAlerts();
+    const entry = alerts[lowest.key];
+    const start = Number(lowest.startTime) || 0;
+    // 接口未返回 window_start 时用「下一次重置时间」做周期标识：它随周期滚动整体后移，
+    // 稳定周期内不变，仍写入原有的 start 字段，旧记录无需迁移。
+    const cycle = start > 0 ? start : Number(lowest.endTime) || 0;
+    const remaining = Number(lowest.remainingPercent);
+    const prevRemaining = entry ? Number(entry.remaining) : Number.NaN;
+    // 两个时间字段都缺失时的兜底：剩余比例显著回升（窗口重置后额度回满）视为新周期。
+    const recovered =
+      cycle === 0 &&
+      Number.isFinite(remaining) &&
+      Number.isFinite(prevRemaining) &&
+      remaining > prevRemaining + 0.1;
+    // 有周期标识时按标识比较；没有标识时默认仍是同一周期，只有检测到额度回升才重新提醒，
+    // 避免无法判定周期时每次刷新都脉冲。
+    const sameWindow = Boolean(entry) && !recovered && (cycle === 0 || Number(entry.start) === cycle);
+    // 已经提醒到同等或更严重的档位就不再重复；窗口滚动后重新提醒。
+    if (sameWindow && Number(entry.level) <= level) return;
+    store.writeAlerts({ ...alerts, [lowest.key]: { start: cycle, level, remaining } });
+    pulseLauncher();
+  }
+
   function refreshView() {
     // 浮层隐藏时不预渲染：状态变化只更新入口，下次打开再渲染，避免后台空转。
     updateLauncher();
+    evaluateAlerts(engine.getState());
     renderMeter();
+    if (meterTipVisible) renderMeterTip();
     if (!panelHost.hidden) {
       renderPanel();
       // 加载态、错误行与窗口列表都会改变高度，渲染后必须按新高度重新定位。
@@ -276,14 +369,83 @@ function mount() {
     }
   }
 
+  let meterTipVisible = false;
+  let meterTipTimer = 0;
+  let meterTipAnchor = null;
+
+  function hideMeterTipNow() {
+    if (meterTipTimer) {
+      clearTimeout(meterTipTimer);
+      meterTipTimer = 0;
+    }
+    meterTipVisible = false;
+    meterTipHost.hidden = true;
+  }
+
+  // 悬停 / 聚焦显示卡片，离开后短暂延迟收起，避免划过时闪烁。
+  function setMeterTipVisible(next, anchor) {
+    if (anchor) meterTipAnchor = anchor;
+    if (next) {
+      if (meterTipTimer) {
+        clearTimeout(meterTipTimer);
+        meterTipTimer = 0;
+      }
+      meterTipVisible = true;
+      renderMeterTip();
+      return;
+    }
+    if (!meterTipVisible || meterTipTimer) return;
+    meterTipTimer = window.setTimeout(() => {
+      meterTipTimer = 0;
+      meterTipVisible = false;
+      meterTipHost.hidden = true;
+    }, 90);
+  }
+
+  function renderMeterTip() {
+    if (!meterTipVisible || !meterTipAnchor || !meterTipAnchor.isConnected) {
+      meterTipHost.hidden = true;
+      return;
+    }
+    render(h(MeterTip, { t, state: engine.getState() }), meterTipHost);
+    // 先显示再量尺寸：隐藏状态下的 offsetWidth/offsetHeight 为 0，无法定位。
+    meterTipHost.hidden = false;
+    positionMeterTip();
+  }
+
+  function positionMeterTip() {
+    if (meterTipHost.hidden || !meterTipAnchor || !meterTipAnchor.isConnected) return;
+    const rect = meterTipAnchor.getBoundingClientRect();
+    const width = meterTipHost.offsetWidth;
+    const height = meterTipHost.offsetHeight;
+    // 右对齐到按钮右边缘，再夹在视口内，避免卡片越界。
+    let left = rect.right - width;
+    left = Math.max(PANEL_MARGIN, Math.min(left, window.innerWidth - width - PANEL_MARGIN));
+    let top = rect.bottom + PANEL_GAP;
+    if (top + height > window.innerHeight - PANEL_MARGIN) {
+      top = Math.max(PANEL_MARGIN, rect.top - height - PANEL_GAP);
+    }
+    meterTipHost.style.left = `${Math.round(left)}px`;
+    meterTipHost.style.top = `${Math.round(top)}px`;
+  }
+
   function renderMeter() {
     if (!pinnedStrip) {
+      hideMeterTipNow();
       if (meterHost.parentElement) meterHost.remove();
       meterHost.hidden = true;
       return;
     }
     meterHost.hidden = false;
-    render(h(TopMeter, { t, state: engine.getState(), onRefresh: () => void engine.refresh() }), meterHost);
+    render(
+      h(TopMeter, {
+        t,
+        state: engine.getState(),
+        onRefresh: () => void engine.refresh(),
+        onHoverChange: setMeterTipVisible,
+      }),
+      meterHost,
+    );
     placeMeter();
   }
 
@@ -292,12 +454,14 @@ function mount() {
   function placeMeter() {
     // 检查点时间轴只在聊天视图出现，其它视图不占用顶栏位置。
     if (!pinnedStrip || !isChatView()) {
+      hideMeterTipNow();
       if (meterHost.parentElement) meterHost.remove();
       return;
     }
     const topBar = document.querySelector(".top-bar");
     const main = topBar ? topBar.querySelector(".top-bar-main") : null;
     if (!main) {
+      hideMeterTipNow();
       if (meterHost.parentElement) meterHost.remove();
       return;
     }
@@ -332,12 +496,27 @@ function mount() {
     renderPanel();
     positionPanel();
     updateLauncher();
+    maybeRefreshOnOpen();
+  }
+
+  // 打开浮层时如果快照已超过一个刷新周期，静默补拉一次，避免看到旧数据。
+  function maybeRefreshOnOpen() {
+    const state = engine.getState();
+    // 令牌失效期间不自动补拉：与引擎 authBlocked 的暂停设计保持一致，手动刷新仍然可用。
+    if (state.error && state.error.code === "unauthorized") return;
+    if (!state.hasToken || state.refreshing || !state.settings.autoRefresh) return;
+    const seconds = Math.max(30, Number(state.settings.refreshSec) || 300);
+    if (!state.cachedAt || Date.now() - state.cachedAt >= seconds * 1000) {
+      void engine.refresh({ silent: true });
+    }
   }
 
   function closePanel(force = false) {
     if (panelHost.hidden) return;
     if (!force && pinned) return;
     panelHost.hidden = true;
+    // 关闭时卸载内容而不是只隐藏：MainView 的 30 秒时钟定时器随组件卸载一起清理。
+    render(null, panelHost);
     pinned = false;
     view = "main";
     updateLauncher();
@@ -490,6 +669,13 @@ function mount() {
   let meterObserver = null;
   let observedTopBar = null;
 
+  // 浮层内容高度会变（展开订阅列表、错误行、加载态）：尺寸变化后重新定位，避免向上溢出。
+  let panelResizeObserver = null;
+  if (typeof ResizeObserver === "function") {
+    panelResizeObserver = new ResizeObserver(() => schedulePanelPosition());
+    panelResizeObserver.observe(panelHost);
+  }
+
   function retargetMeterObserver() {
     const topBar = pinnedStrip ? document.querySelector(".top-bar") : null;
     if (!topBar) {
@@ -512,11 +698,20 @@ function mount() {
     placeMeter();
   }, LAUNCHER_WATCH_MS);
 
-  const onResize = () => positionPanel();
-  const onScroll = () => positionPanel();
+  const onResize = () => {
+    positionPanel();
+    positionMeterTip();
+  };
+  const onScroll = () => {
+    positionPanel();
+    positionMeterTip();
+  };
+  // 最小化 / 切到后台时停掉定时刷新，回到前台且数据过期时补一次。
+  const onVisibilityChange = () => engine.setActive(document.visibilityState !== "hidden");
 
   document.addEventListener("pointerdown", onDocumentPointerDown, true);
   document.addEventListener("keydown", onDocumentKeyDown, true);
+  document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("resize", onResize);
   // 工具栏在页面内滚动区域之外，scroll 用捕获阶段兜底浮层跟随。
   window.addEventListener("scroll", onScroll, true);
@@ -530,10 +725,13 @@ function mount() {
 
   place();
   retargetObserver();
-  renderPanel();
+  // 浮层初始隐藏：不预渲染内容，避免 MainView 的时钟定时器在首次打开前就常驻。
   renderMeter();
   retargetMeterObserver();
   updateLauncher();
+  evaluateAlerts(engine.getState());
+  // 先同步可见性再启动：隐藏状态下 start 不会发请求，也不排定时器。
+  engine.setActive(document.visibilityState !== "hidden");
   engine.start();
 
   function cleanup() {
@@ -543,15 +741,20 @@ function mount() {
     if (positionFrame) cancelAnimationFrame(positionFrame);
     if (openTimer) clearTimeout(openTimer);
     if (closeTimer) clearTimeout(closeTimer);
+    if (pulseTimer) clearTimeout(pulseTimer);
     if (observer) observer.disconnect();
     if (meterObserver) meterObserver.disconnect();
+    if (panelResizeObserver) panelResizeObserver.disconnect();
     document.removeEventListener("pointerdown", onDocumentPointerDown, true);
     document.removeEventListener("keydown", onDocumentKeyDown, true);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("resize", onResize);
     window.removeEventListener("scroll", onScroll, true);
     button.remove();
     panelHost.remove();
     meterHost.remove();
+    hideMeterTipNow();
+    meterTipHost.remove();
     if (injectedStyle) injectedStyle.remove();
   }
 

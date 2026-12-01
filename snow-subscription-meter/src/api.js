@@ -130,6 +130,10 @@ async function requestJson(fetchFn, url, { token } = {}) {
   if (status === 401 || status === 403) {
     throw new SubscriptionError("unauthorized", "Unauthorized", { status, detail: text.slice(0, 240) });
   }
+  if (status === 429) {
+    // 限流单独归类：界面提示「会自动延后重试」，不显示成普通 HTTP 错误。
+    throw new SubscriptionError("rate-limit", "Too many requests", { status, detail: text.slice(0, 240) });
+  }
   if (status < 200 || status >= 300) {
     throw new SubscriptionError("http", `HTTP ${status}`, { status, detail: text.slice(0, 240) });
   }
@@ -191,8 +195,13 @@ function normalizePlans(data) {
     result.push({
       id: record.id,
       title: String(record.title || "").trim().replace(/\s+/g, " "),
+      // 副标题通常直接写着「每 5h 重置 X 刀、每周重置 Y 刀」，套餐列表要展示它。
+      subtitle: String(record.subtitle || "").trim().replace(/\s+/g, " "),
       currency: String(record.currency || "").trim(),
       priceAmount: toNumber(record.price_amount),
+      stockTotal: toNumber(record.stock_total),
+      stockSold: toNumber(record.stock_sold),
+      enabled: record.enabled !== false,
       quotaLimits: Array.isArray(record.quota_limits)
         ? record.quota_limits.map((item) => {
             const normalized = normalizeQuotaPeriod(item?.period, item?.custom_seconds);
@@ -208,25 +217,40 @@ function normalizePlans(data) {
   return result;
 }
 
-/** 把计划与站点展示口径挂到订阅快照上，并按上限补算已用 / 剩余比例。 */
+/** 把计划与站点展示口径挂到订阅快照上，并为每条订阅补算窗口上限与剩余比例。 */
 export function attachPlan(snapshot, plans, aux = {}) {
   const quotaPerUnit = toNumber(aux.quotaPerUnit);
   snapshot.quotaPerUnit = quotaPerUnit > 0 ? quotaPerUnit : null;
   snapshot.quotaDisplayType = String(aux.quotaDisplayType || "").trim().toUpperCase();
-  const planId = snapshot.active ? snapshot.active.planId : "";
-  const plan = (plans || []).find((item) => String(item.id) === String(planId)) || null;
-  snapshot.plan = plan;
-  if (!snapshot.active) return snapshot;
-  snapshot.active.windows = snapshot.active.windows.map((window) => {
-    const limit = findQuotaLimit(plan, window.key);
-    const percentUsed = limit > 0 ? Math.min(1, window.used / limit) : null;
-    return {
-      ...window,
-      limit,
-      percentUsed,
-      remainingPercent: percentUsed === null ? null : 1 - percentUsed,
-    };
+  const planList = Array.isArray(plans) ? plans : [];
+  // 其它订阅（待生效 / 已过期 / 其它分组）也要能显示计划名，因此保留完整计划表。
+  snapshot.plans = planList;
+  // 所有订阅都补算上限：切换查看时不需要重新请求，也不用担心口径不一致。
+  snapshot.subscriptions = snapshot.subscriptions.map((subscription) => {
+    const subscriptionPlan =
+      planList.find((item) => String(item.id) === String(subscription.planId)) || null;
+    const windows = subscription.windows.map((window) => {
+      const limit = findQuotaLimit(subscriptionPlan, window.key);
+      const percentUsed = limit > 0 ? Math.min(1, window.used / limit) : null;
+      return {
+        ...window,
+        limit,
+        percentUsed,
+        remainingPercent: percentUsed === null ? null : 1 - percentUsed,
+      };
+    });
+    return { ...subscription, plan: subscriptionPlan, windows };
   });
+  if (!snapshot.active) {
+    snapshot.plan = null;
+    return snapshot;
+  }
+  const planId = snapshot.active.planId;
+  snapshot.plan = planList.find((item) => String(item.id) === String(planId)) || null;
+  // active 必须指向补算后的对象：预测与采样都读这一份。
+  const activeId = String(snapshot.active.id);
+  snapshot.active =
+    snapshot.subscriptions.find((item) => String(item.id) === activeId) || snapshot.active;
   return snapshot;
 }
 

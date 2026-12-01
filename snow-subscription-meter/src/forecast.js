@@ -1,0 +1,130 @@
+// 用量采样与耗尽预测。
+// 采样只保留同一窗口周期内的点（window_start 相同）：窗口滚动后旧点立刻失效，
+// 否则上一周期的已用量会让斜率变成负数。预测只用于展示，不参与任何写入。
+
+export const HISTORY_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+export const HISTORY_MAX_SAMPLES = 240;
+
+// 拟合下限：至少 3 个样本、且采样跨度不少于 5 分钟。
+// 窗口刚重置时一两个点就能外推出离谱的耗尽时间，必须等曲线稳定后再给预测。
+const MIN_FIT_SAMPLES = 3;
+const MIN_SAMPLE_SPAN_MS = 5 * 60 * 1000;
+// 只取最近的样本做拟合：更早的数据对当前窗口的消耗速度没有意义。
+const MAX_FIT_SAMPLES = 24;
+
+export function emptyHistory() {
+  return { updatedAt: 0, windows: {} };
+}
+
+/**
+ * 把当前快照的窗口已用量写入历史。
+ * 纯函数：返回新的历史对象，不改动入参。
+ */
+export function recordSamples(history, active, nowMs = Date.now()) {
+  const base = history && typeof history === "object" && history.windows && typeof history.windows === "object"
+    ? history
+    : emptyHistory();
+  const windows = { ...base.windows };
+  if (!active || !Array.isArray(active.windows)) return { updatedAt: nowMs, windows };
+  for (const window of active.windows) {
+    if (!window || !window.key) continue;
+    const used = Number(window.used);
+    if (!Number.isFinite(used)) continue;
+    const start = Number(window.startTime) || 0;
+    const previous = windows[window.key];
+    const last = previous && Array.isArray(previous.samples) ? previous.samples[previous.samples.length - 1] : null;
+    // 三种情况视为新窗口：周期起点变化、已用量回退（接口没给起点时的兜底）、没有历史。
+    const restarted =
+      !previous ||
+      !Array.isArray(previous.samples) ||
+      (start > 0 && Number(previous.start) !== start) ||
+      (last && Number.isFinite(last.used) && used < last.used);
+    let samples = restarted ? [] : previous.samples.slice();
+    samples.push({ t: nowMs, used });
+    samples = samples
+      .filter((item) => item && Number.isFinite(item.t) && Number.isFinite(item.used))
+      .filter((item) => nowMs - item.t <= HISTORY_MAX_AGE_MS)
+      .slice(-HISTORY_MAX_SAMPLES);
+    windows[window.key] = { start, samples };
+  }
+  return { updatedAt: nowMs, windows };
+}
+
+/** 把每个窗口的预测结果挂到快照上（含空结果），供界面直接读取。 */
+export function annotateForecast(snapshot, history, nowMs = Date.now()) {
+  if (!snapshot || !snapshot.active || !Array.isArray(snapshot.active.windows)) return snapshot;
+  const windows = history && history.windows && typeof history.windows === "object" ? history.windows : {};
+  snapshot.active.windows = snapshot.active.windows.map((window) => ({
+    ...window,
+    forecast: buildForecast(window, windows[window.key], nowMs),
+  }));
+  return snapshot;
+}
+
+function buildForecast(window, entry, nowMs) {
+  if (!window || !(Number(window.limit) > 0)) return null;
+  const limit = Number(window.limit);
+  const used = Math.max(0, Number(window.used) || 0);
+  const remaining = Math.max(0, limit - used);
+  const hasReset = Number(window.endTime) > 0;
+  const resetMs = hasReset ? window.endTime * 1000 - nowMs : 0;
+  if (remaining <= 0) return { exhausted: true, resetMs };
+  // 结束时间已过：这个窗口的数据马上就要被新窗口替换，预测没有意义。
+  if (hasReset && resetMs <= 0) return null;
+  const fit = fitRate(entry && entry.samples);
+  if (!fit) return null;
+  // 速率为 0 表示这段时间用量没有增长，无法预测耗尽时间。
+  if (!(fit.ratePerMs > 0)) return { idle: true, resetMs, resetKnown: hasReset, samples: fit.count };
+  const exhaustMs = Math.round(remaining / fit.ratePerMs);
+  // 剩余过半却在观测跨度内就会耗尽：多为窗口重置后的短样本或单次用量突增，
+  // 这类外推没有参考价值，宁可暂时不显示预测。
+  if (
+    Number.isFinite(window.remainingPercent) &&
+    window.remainingPercent > 0.5 &&
+    exhaustMs < fit.spanMs
+  ) {
+    return null;
+  }
+  return {
+    exhaustMs,
+    // 绝对时间：界面按当前时间重新换算剩余时长，浮层停留时倒计时也能走。
+    exhaustAt: nowMs + exhaustMs,
+    // 只有拿到重置时间才能判断「是否早于重置」。
+    beforeReset: hasReset && exhaustMs < resetMs,
+    resetKnown: hasReset,
+    resetMs,
+    ratePerHour: fit.ratePerMs * 3600000,
+    samples: fit.count,
+    spanMs: fit.spanMs,
+  };
+}
+
+// 最小二乘拟合 used 对时间（分钟）的斜率：比首尾两点更抗单次抖动。
+function fitRate(samples) {
+  if (!Array.isArray(samples)) return null;
+  const recent = samples
+    .filter((item) => item && Number.isFinite(item.t) && Number.isFinite(item.used))
+    .slice(-MAX_FIT_SAMPLES);
+  if (recent.length < MIN_FIT_SAMPLES) return null;
+  const first = recent[0];
+  const last = recent[recent.length - 1];
+  const spanMs = last.t - first.t;
+  if (spanMs < MIN_SAMPLE_SPAN_MS) return null;
+  const count = recent.length;
+  let sumX = 0;
+  let sumY = 0;
+  let sumXY = 0;
+  let sumXX = 0;
+  for (const item of recent) {
+    const x = (item.t - first.t) / 60000;
+    sumX += x;
+    sumY += item.used;
+    sumXY += x * item.used;
+    sumXX += x * x;
+  }
+  const denominator = count * sumXX - sumX * sumX;
+  if (!(Math.abs(denominator) > 1e-9)) return null;
+  const slopePerMinute = (count * sumXY - sumX * sumY) / denominator;
+  if (!Number.isFinite(slopePerMinute)) return null;
+  return { ratePerMs: slopePerMinute / 60000, count, spanMs };
+}
