@@ -264,6 +264,39 @@ function sameCleanupSessionKinds(left, right) {
   return a.length === b.length && a.every((kind, index) => kind === b[index]);
 }
 
+// projects 域是 live 域：正常由宿主在项目切换后实时推送。这里的轮询只做兜底，
+// 覆盖推送丢失、订阅在引擎卸载期间断开的空窗，避免工作台长期停在旧项目上。
+const PROJECTS_POLL_MS = 3000;
+
+// 项目列表快照的结构比较：轮询每 3s 会拿到一份新对象，无变化时不能写 store，
+// 否则整块面板（文件树、issue 列表）会跟着无谓重渲染。
+function sameProjectsSnapshot(left, right) {
+  if (!left || !right) return false;
+  if (left.activeId !== right.activeId) return false;
+  if (left.directories.length !== right.directories.length) return false;
+  if (left.collections.length !== right.collections.length) return false;
+  for (let index = 0; index < left.directories.length; index += 1) {
+    const a = left.directories[index];
+    const b = right.directories[index];
+    if (a.directoryId !== b.directoryId || a.name !== b.name || a.path !== b.path || a.kind !== b.kind) {
+      return false;
+    }
+  }
+  for (let index = 0; index < left.collections.length; index += 1) {
+    const a = left.collections[index];
+    const b = right.collections[index];
+    if (
+      a.collectionId !== b.collectionId ||
+      a.name !== b.name ||
+      a.color !== b.color ||
+      a.memberDirectoryIds.join(",") !== b.memberDirectoryIds.join(",")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function normalizeProjects(domain) {
   const directories = (Array.isArray(domain?.directories) ? domain.directories : [])
     .map((item) => ({
@@ -604,6 +637,10 @@ function createEngine(api, options = {}) {
   let projectSubscriptionPromise = null;
   let saving = Promise.resolve();
   let projectEpoch = 0;
+  // 在途装载目标：setProject 进入时写入、装载结束（含早退与异常）时清除。
+  // 装载窗口内 store.project 仍指向上一个项目，项目对齐必须据此挡住同一目标的重复装载。
+  let pendingProjectId = "";
+  let projectRequestSeq = 0;
   // 引擎生命周期代次：unmount 到 0 时递增。发起于停止之前、仍在 await 的收尾链
   // 据此在写盘前失去资格，把该项目交给接管方，避免旧快照覆盖新进度。
   let stopEpoch = 0;
@@ -665,6 +702,50 @@ function createEngine(api, options = {}) {
 
   function setProjectSwitchHook(hook) {
     projectSwitchHook = typeof hook === "function" ? hook : null;
+  }
+
+  // 项目域快照的唯一入口：实时推送、轮询兜底与挂载对齐都走这里。
+  // 目录列表无变化时不写 store；宿主 active 与工作台当前项目不同才重新装载。
+  function applyProjectsDomain(domain, seq = ++projectDomainSeq) {
+    if (!domain) return;
+    // 序号由调用方在请求发出时取得：晚于最新推送的旧读取结果直接丢弃，
+    // 避免把工作台切回上一个项目并取消新项目刚启动的跟踪。
+    if (seq < projectDomainApplied) return;
+    projectDomainApplied = seq;
+    const next = normalizeProjects(domain);
+    if (!sameProjectsSnapshot(store.get().projects, next)) store.set({ projects: next });
+    const active = domain.active;
+    if (!active?.directoryId) return;
+    // 装载窗口内 store.project 还是上一个项目：用在途目标挡住同一目标的重复装载，
+    // 否则每次轮询 / 推送都会重入 setProject，反复取消跟踪并重复 hook 与读盘。
+    const currentId = pendingProjectId || store.get().project?.directoryId;
+    if (active.directoryId === currentId) return;
+    void setProject(active);
+  }
+
+  // 域快照序号：主动读取的结果可能晚于更新的订阅推送到达，晚到的旧快照不得回切项目。
+  let projectDomainSeq = 0;
+  let projectDomainApplied = 0;
+  let activeProjectSync = null;
+
+  // 主动向宿主对齐一次当前项目：订阅只能覆盖建立之后的事件，浮层关闭 / 引擎
+  // 卸载期间发生的切换没有事件可以回放，重新挂载时必须补这一次读取。
+  function syncActiveProject() {
+    if (activeProjectSync) return activeProjectSync;
+    // 序号在请求发出前取得：期间若有更新的订阅推送，本次响应回来时会被丢弃。
+    const requestSeq = ++projectDomainSeq;
+    activeProjectSync = Promise.resolve()
+      .then(() => api.metadata.get("projects"))
+      .then((response) => {
+        applyProjectsDomain(response?.domains?.projects, requestSeq);
+      })
+      .catch(() => {
+        // 读取失败保持现状：下一次 context 事件或轮询会再次对齐。
+      })
+      .finally(() => {
+        activeProjectSync = null;
+      });
+    return activeProjectSync;
   }
 
   function captureProject() {
@@ -2027,6 +2108,21 @@ function createEngine(api, options = {}) {
   }
 
   async function setProject(directory) {
+    const projectId = String(directory?.directoryId || "");
+    // 与 loadProject 内的入口守卫同口径：只有真正会装载的目标才登记在途标记。
+    if (!projectId) return;
+    const requestId = ++projectRequestSeq;
+    pendingProjectId = projectId;
+    try {
+      await loadProject(directory);
+    } finally {
+      // 并发重入时只有最后一次请求可以清除标记：先结束的旧请求不能抹掉
+      // 仍在途的新目标，否则守卫又被打开。
+      if (requestId === projectRequestSeq) pendingProjectId = "";
+    }
+  }
+
+  async function loadProject(directory) {
     const project = {
       directoryId: String(directory?.directoryId || ""),
       name: String(directory?.name || directory?.path || ""),
@@ -2178,14 +2274,13 @@ function createEngine(api, options = {}) {
     };
     let subscription = null;
     try {
-      subscription = api.metadata.subscribe("projects", (next) => {
-        const domain = next?.domains?.projects;
-        if (domain) store.set({ projects: normalizeProjects(domain) });
-        const nextActive = domain?.active;
-        if (!nextActive?.directoryId) return;
-        if (nextActive.directoryId === store.get().project?.directoryId) return;
-        void setProject(nextActive);
-      });
+      subscription = api.metadata.subscribe(
+        "projects",
+        (next) => applyProjectsDomain(next?.domains?.projects),
+        // live 域本身实时推送；intervalMs 只作为兜底，保证推送丢失时也能在
+        // 几秒内对齐到宿主当前项目。
+        { intervalMs: PROJECTS_POLL_MS },
+      );
     } catch {
       return null;
     }
@@ -2249,8 +2344,17 @@ function createEngine(api, options = {}) {
       await init();
       return;
     }
+    if (store.get().status === "no-project") {
+      // 浮层不在的这段时间宿主可能已经打开了项目：重新走一次初始化，
+      // 否则面板会一直停在「请先打开项目」。
+      await init();
+      return;
+    }
     if (store.get().status === "ready") {
       ensureProjectSubscription();
+      // 订阅只覆盖建立之后的事件：挂载后主动对齐一次宿主当前项目，
+      // 补上浮层关闭 / 引擎卸载期间发生的项目切换。
+      void syncActiveProject();
       resumeTracking();
       // 页面重载后后台引擎接管项目时同样补做未完成的自动收尾。
       void resumePendingFinish();
@@ -8102,6 +8206,7 @@ function createEngine(api, options = {}) {
     mount,
     unmount,
     setProjectSwitchHook,
+    syncActiveProject,
     refresh,
     reload,
     clearToast,

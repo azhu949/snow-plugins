@@ -132,6 +132,15 @@ function currentLocale() {
   }
 }
 
+// 宿主 context 里的当前项目 id：项目切换时宿主会带着新值推一次 context 事件。
+function currentContextProjectId() {
+  try {
+    return String((snow.context && snow.context.projectId) || "");
+  } catch {
+    return "";
+  }
+}
+
 function launcherLabel() {
   return createT(() => currentLocale())("fx.launcher");
 }
@@ -929,6 +938,7 @@ function mount() {
   }
 
   let lastLocale = currentLocale();
+  let lastContextProjectId = currentContextProjectId();
 
   // 入口按钮位于聊天输入区：只观察该锚点子树，宿主重建工具栏时补挂按钮。
   // 不再观察整棵 body 子树，避免聊天流式输出与浮层自身渲染持续触发回调。
@@ -964,6 +974,13 @@ function mount() {
       engine.store.set({});
       // 监控面板订阅的是自己的 store：语言变化时同样触发一次重渲染。
       monitor.store.set({});
+    }
+    // 宿主切换项目会带着新的 context.projectId 推一次上下文：直接触发一次对齐，
+    // 比等 metadata 推送更早，也覆盖引擎卸载期间订阅断开的空窗。
+    const contextProjectId = currentContextProjectId();
+    if (contextProjectId && contextProjectId !== lastContextProjectId) {
+      lastContextProjectId = contextProjectId;
+      void engine.syncActiveProject();
     }
     // 视图或会话切换后重新定位聊天输入区，聊天视图外不保留观察目标。
     retargetLauncherObserver();
