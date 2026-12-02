@@ -23,6 +23,9 @@ const MONITOR_VERSION = 1;
 // 已完成条目在面板中保留的时长：足够用户回来处理，避免长期堆积。
 const MONITOR_FINISHED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const MONITOR_MAX_ENTRIES = 20;
+// 「修复记录」页保存的最近修复流程条数：超出后自动丢弃最早的一条，
+// 用户也可以在工作台内手动删除单条或清空全部。
+const FIX_HISTORY_LIMIT = 10;
 // 暂存状态超过该时长仍是 staging，说明执行已被切换项目 / 卸载 / 关闭页面中断：
 // 读取侧按失败收敛，面板给出「重试暂存」，避免按钮永久停在禁用的「暂存中」。
 // 阈值需明显大于分批 git add 的实际耗时（单次调用上限 60 秒，文件多时会分多片）。
@@ -146,6 +149,34 @@ const FALLBACK = {
   "fx.subtitle": "当前项目",
   "fx.refresh": "刷新",
   "fx.refreshTitle": "重新读取项目与 Git 状态",
+  "fx.tabs.bench": "工作台",
+  "fx.tabs.history": "修复记录",
+  "fx.history.subtitle": "最近 {{count}} 条修复流程",
+  "fx.history.empty": "暂无修复流程记录",
+  "fx.history.emptyHint": "发起修复后，这里会保留该轮流程与对应的 issue，最多保留 {{count}} 条。",
+  "fx.history.listTitle": "修复流程",
+  "fx.history.detailTitle": "本轮 issue",
+  "fx.history.clearAll": "清空全部",
+  "fx.history.clearAllConfirm": "确认清空",
+  "fx.history.remove": "删除这条记录",
+  "fx.history.removed": "已删除该条修复记录",
+  "fx.history.cleared": "已清空修复记录",
+  "fx.history.running": "进行中",
+  "fx.history.done": "已完成",
+  "fx.history.error": "已中断",
+  "fx.history.stopped": "已停止",
+  "fx.history.startedAt": "开始于 {{time}}",
+  "fx.history.finishedAt": "结束于 {{time}}",
+  "fx.history.batches": "{{count}} 批",
+  "fx.history.issueCount": "{{count}} 条 issue",
+  "fx.history.selectHint": "选择左侧的修复流程查看对应 issue。",
+  "fx.history.noIssues": "该流程没有留下 issue 记录。",
+  "fx.history.noResult": "尚未回写结论",
+  "fx.history.issueResult": "结论",
+  "fx.history.issueFiles": "改动文件",
+  "fx.history.issueVerify": "验证",
+  "fx.history.unlocated": "未标注位置",
+  "fx.history.liveHint": "该轮仍在执行，issue 结论会随修复回写更新。",
   "fx.noProject": "请先在侧边栏打开一个项目。",
   "fx.unsupported": "当前宿主版本缺少插件面板所需的 write / metadata 能力。",
   "fx.loading": "正在读取项目…",
@@ -804,6 +835,7 @@ export {
   MONITOR_VERSION,
   MONITOR_FINISHED_KEEP_MS,
   MONITOR_MAX_ENTRIES,
+  FIX_HISTORY_LIMIT,
   STAGE_RUN_STALE_MS,
   STAGE_RUN_RECOVER_MS,
   REVIEW_IDLE_TIMEOUT_MS,

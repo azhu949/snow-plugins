@@ -111,6 +111,283 @@
   gap: 4px;
 }
 
+/* ---------------- 页面页签 ---------------- */
+
+.fx-tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 14px 8px;
+  border-bottom: 1px solid var(--fx-line-soft);
+}
+
+.fx-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--fx-r);
+  background: transparent;
+  color: var(--fx-text-3);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.fx-tab:hover {
+  background: var(--fx-surface);
+  color: var(--fx-text-2);
+}
+
+.fx-tab.is-active {
+  border-color: var(--fx-line);
+  background: var(--fx-surface);
+  color: var(--fx-text);
+  font-weight: 600;
+}
+
+.fx-tab:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--fx-accent-soft);
+}
+
+/* ---------------- 修复记录 ---------------- */
+
+.fx-history {
+  flex: 1;
+  min-height: 0;
+}
+
+.fx-history-side {
+  flex: none;
+  width: clamp(200px, 34%, 300px);
+  border-right: 1px solid var(--fx-line-soft);
+  background: color-mix(in srgb, var(--fx-surface) 45%, transparent);
+}
+
+.fx-history-items {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 8px 12px;
+}
+
+.fx-history-item {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  border: 1px solid transparent;
+  border-radius: var(--fx-r);
+}
+
+.fx-history-item:hover {
+  background: color-mix(in srgb, var(--fx-surface) 70%, transparent);
+}
+
+.fx-history-item.is-active {
+  border-color: color-mix(in srgb, var(--fx-accent) 45%, transparent);
+  background: var(--fx-accent-soft);
+}
+
+.fx-history-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fx-history-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.fx-history-item-time {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fx-text-3);
+}
+
+.fx-history-item-scope {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fx-text);
+}
+
+.fx-history-item-meta {
+  font-size: 10px;
+  color: var(--fx-text-3);
+}
+
+.fx-history-item-remove {
+  flex: none;
+  align-self: flex-start;
+  margin: 4px 4px 0 0;
+  opacity: 0;
+}
+
+.fx-history-item:hover .fx-history-item-remove,
+.fx-history-item.is-active .fx-history-item-remove {
+  opacity: 1;
+}
+
+.fx-history-badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--fx-surface-2);
+  font-size: 9.5px;
+  line-height: 1.7;
+  color: var(--fx-text-3);
+}
+
+.fx-history-badge.is-running {
+  background: var(--fx-orange-soft);
+  color: var(--fx-orange);
+}
+
+.fx-history-badge.is-done {
+  background: var(--fx-green-soft);
+  color: var(--fx-green);
+}
+
+.fx-history-badge.is-error {
+  background: var(--fx-danger-soft);
+  color: var(--fx-danger);
+}
+
+.fx-history-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px 16px;
+}
+
+.fx-history-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fx-history-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fx-history-detail-title {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fx-text-3);
+}
+
+.fx-history-detail-meta {
+  margin-left: auto;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fx-text-3);
+}
+
+.fx-history-detail-sub {
+  font-size: 10px;
+  color: var(--fx-text-3);
+}
+
+.fx-history-live {
+  padding: 6px 8px;
+  border-radius: var(--fx-r);
+  background: var(--fx-orange-soft);
+  color: var(--fx-orange);
+  font-size: 10px;
+}
+
+.fx-history-summary {
+  margin-top: 6px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--fx-text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.fx-history-result {
+  color: var(--fx-text-2);
+}
+
+.fx-history-issue-title {
+  cursor: default;
+}
+
+.fx-history-issue-title:hover {
+  color: inherit;
+}
+
+.fx-history-side-empty {
+  padding: 12px;
+  font-size: 11px;
+  color: var(--fx-text-3);
+}
+
+.fx-history-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 160px;
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--fx-text-3);
+}
+
+.fx-history-empty-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fx-text-2);
+}
+
+.fx-history-items::-webkit-scrollbar,
+.fx-history-main::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.fx-history-items::-webkit-scrollbar-thumb,
+.fx-history-main::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: var(--fx-line);
+  background-clip: padding-box;
+}
+
 /* ---------------- 步骤轨道 ---------------- */
 
 .fx-steps {
@@ -507,6 +784,13 @@
 .fx-btn.ghost:hover:not(:disabled) {
   background: var(--fx-hover);
   color: var(--fx-text);
+}
+
+/* 二次确认态用红色描边与文字：选择器需同时压过 ghost 基态与其 hover。 */
+.fx-btn.ghost.is-confirm,
+.fx-btn.ghost.is-confirm:hover:not(:disabled) {
+  border-color: var(--fx-danger);
+  color: var(--fx-danger);
 }
 
 .fx-icon-btn {

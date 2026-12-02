@@ -82,6 +82,10 @@ import {
   normalizeSeverityFilter,
   resolveStageRunState,
   isStageRecoverable,
+  fixHistoryIssueSnapshot,
+  pushFixHistory,
+  updateFixHistory,
+  removeFixHistory,
 } from "./issues.js";
 import {
   buildReviewPrompt,
@@ -3465,6 +3469,74 @@ function createEngine(api, options = {}) {
     return true;
   }
 
+  // 「修复记录」条目的主键：首批会话 id；旧数据缺失 historyId 时回退首批 sessionIds。
+  function runHistoryId(session) {
+    return (
+      String(session?.historyId || "") ||
+      String((Array.isArray(session?.sessionIds) ? session.sessionIds[0] : "") || session?.conversationId || "")
+    );
+  }
+
+  // 修复结果回写到「修复记录」：只更新本轮 issue 快照的结论字段，
+  // 不改历史条目的时间与范围；分批修复只有本批命中的条目会变化。
+  function syncFixHistory(history, session, conversationId, results) {
+    const historyId = runHistoryId(session);
+    if (!historyId) return history;
+    const at = nowMs();
+    const byIssue = new Map(
+      (Array.isArray(results) ? results : []).map((result) => [String(result.issueId), result]),
+    );
+    return updateFixHistory(history, historyId, (record) => ({
+      ...record,
+      // 收到任一新批次的结果都说明整轮仍在进行：分批修复每批结束会先写 done，
+      // 若重载时条目被收敛成终态，这里必须拉回运行并清空完成时刻，否则后续
+      // finalizeFixHistory 会拒绝覆盖 done，记录将长期与真实结果矛盾。
+      status: "running",
+      finishedAt: 0,
+      sessionIds: Array.from(new Set([...(record.sessionIds || []), conversationId].map(String).filter(Boolean))),
+      issues: record.issues.map((item) => {
+        const result = byIssue.get(item.id);
+        if (!result) return item;
+        return {
+          ...item,
+          status:
+            result.status === "fixed"
+              ? ISSUE_STATUS.fixed
+              : result.status === "not_found"
+                ? ISSUE_STATUS.notFound
+                : ISSUE_STATUS.open,
+          result: String(result.status || ""),
+          summary: String(result.summary || ""),
+          files: Array.isArray(result.files) ? result.files : [],
+          verification: String(result.verification || ""),
+          at,
+        };
+      }),
+    }));
+  }
+
+  // 修复记录终态收敛：中断 / 解析失败 / 手动收尾都要把条目从「进行中」切到终态，
+  // 否则「修复记录」页会一直提示结论还会继续回写。已完成（done）的轮次不再被覆盖。
+  function finalizeFixHistory(history, session, status) {
+    const historyId = runHistoryId(session);
+    if (!historyId) return history;
+    return updateFixHistory(history, historyId, (record) =>
+      record.status === "done" ? record : { ...record, status, finishedAt: nowMs() },
+    );
+  }
+
+  // 继续跟踪 / 重发结果会把会话从终态拉回运行：条目同步回到「进行中」，
+  // 避免记录状态与卡片不一致；已完成轮次不参与恢复。
+  function reopenFixHistory(history, session) {
+    const historyId = runHistoryId(session);
+    if (!historyId) return history;
+    return updateFixHistory(history, historyId, (record) =>
+      record.status === "running" || record.status === "done"
+        ? record
+        : { ...record, status: "running", finishedAt: 0 },
+    );
+  }
+
   async function finishFix(conversationId, text, token, options = {}) {
 
     const snapshot = store.get();
@@ -3512,6 +3584,9 @@ function createEngine(api, options = {}) {
         : restoreFixingIssues(snapshot.state.issues, conversationId);
       const nextState = {
         ...snapshot.state,
+        // 手动重新解析仍失败时保留 fixing 等于继续等待宿主，记录写「已停止」；
+        // 其余解析失败路径会话已进入 error，记录同步写「已中断」。
+        fixHistory: finalizeFixHistory(snapshot.state.fixHistory, session, keepFixing ? "stopped" : "error"),
         issues: restored,
         sessions: {
           ...snapshot.state.sessions,
@@ -3552,9 +3627,22 @@ function createEngine(api, options = {}) {
     // 未返回结果的条目仍停在 fixing：按进入修复前的快照恢复，
     // 不能一律回落 open，否则已定论条目的结论与取证记录会被覆盖。
     const issues = restoreFixingIssues(applied.issues, conversationId);
+    const syncedHistory = syncFixHistory(snapshot.state.fixHistory, session, conversationId, results);
+    // 手动重新解析不自动续批：队列里还有可派发条目说明本轮停在半途，否则整轮已结束。
+    // 这里不写终态时条目会一直停在「进行中」，页面也会一直提示结论还会继续回写。
+    const pendingBatch = takeNextFixBatch(
+      session.queue,
+      issues,
+      Math.max(1, Number(session.batchSize) || 1),
+    ).batchIds.length;
+    const nextHistory =
+      options.skipContinue === true
+        ? finalizeFixHistory(syncedHistory, session, pendingBatch ? "stopped" : "done")
+        : syncedHistory;
     const nextState = {
       ...snapshot.state,
       issues,
+      fixHistory: nextHistory,
       sessions: {
         ...snapshot.state.sessions,
         fix: { ...session, status: "done", lastError: "", lastErrorDetail: "" },
@@ -3594,6 +3682,10 @@ function createEngine(api, options = {}) {
   function failFixQueue(latest, currentSession, errorMessage) {
     const failedState = {
       ...latest.state,
+      fixHistory: updateFixHistory(latest.state.fixHistory, runHistoryId(currentSession), {
+        status: "error",
+        finishedAt: nowMs(),
+      }),
       sessions: {
         ...latest.state.sessions,
         fix: {
@@ -4212,6 +4304,10 @@ function createEngine(api, options = {}) {
     if (snapshot.state.sessions.fix?.conversationId !== session.conversationId) return;
     const doneState = {
       ...snapshot.state,
+      fixHistory: updateFixHistory(snapshot.state.fixHistory, runHistoryId(session), {
+        status: "done",
+        finishedAt: nowMs(),
+      }),
       sessions: {
         ...snapshot.state.sessions,
         fix: { ...session, status: "done", lastError: "", lastErrorDetail: "", queue: [] },
@@ -5612,6 +5708,11 @@ function createEngine(api, options = {}) {
       }
       if (job.kind === "fix") {
         nextState.issues = restoreFixingIssues(snapshot.state.issues, job.conversationId);
+        // 超时 / 会话消失 / 会话报错都让修复会话进入 error：记录同步写「已中断」，
+        // 否则「修复记录」页会一直显示「进行中」。
+        if (session && session.conversationId === job.conversationId) {
+          nextState.fixHistory = finalizeFixHistory(snapshot.state.fixHistory, session, "error");
+        }
       }
       store.set({
         state: nextState,
@@ -5826,6 +5927,10 @@ function createEngine(api, options = {}) {
     if (session && session.conversationId === activity.conversationId && session.status === "running") {
       const state = {
         ...snapshot.state,
+        // 停止跟踪即用户主动收尾：修复记录条目同步写「已停止」，不再显示「进行中」。
+        ...(sessionKey === "fix"
+          ? { fixHistory: finalizeFixHistory(snapshot.state.fixHistory, session, "stopped") }
+          : {}),
         sessions: {
           ...snapshot.state.sessions,
           [sessionKey]: { ...session, status: "detached", lastError: "" },
@@ -6060,6 +6165,8 @@ function createEngine(api, options = {}) {
         issues: retryIds.length
           ? markIssuesFixing(latest.state.issues, retryIds, activity.conversationId)
           : latest.state.issues,
+        // 重发成功后同一会话继续运行：记录回到「进行中」，与卡片状态保持一致。
+        ...(sessionKey === "fix" ? { fixHistory: reopenFixHistory(latest.state.fixHistory, latestSession) } : {}),
         sessions: {
           ...latest.state.sessions,
           [sessionKey]: {
@@ -6132,6 +6239,8 @@ function createEngine(api, options = {}) {
           : resumedAt;
     const state = {
       ...snapshot.state,
+      // 继续跟踪会把修复会话拉回运行：记录同步回到「进行中」，避免状态自相矛盾。
+      ...(sessionKey === "fix" ? { fixHistory: reopenFixHistory(snapshot.state.fixHistory, session) } : {}),
       sessions: {
         ...snapshot.state.sessions,
         [sessionKey]: {
@@ -6670,6 +6779,15 @@ function createEngine(api, options = {}) {
             ...(Array.isArray(previousFix.sessionIds) ? previousFix.sessionIds : []),
           ])
         : current.state.issues;
+      // 覆盖旧修复会话前先收敛其「修复记录」条目：旧会话被整体替换后
+      // finishFix 的会话校验会直接返回，条目否则永久停在「进行中」。
+      const previousFixUnfinished =
+        previousFix &&
+        previousFix.conversationId !== conversationId &&
+        isSessionUnsettled(previousFix, current.activity);
+      const historyBase = previousFixUnfinished
+        ? finalizeFixHistory(current.state.fixHistory, previousFix, "stopped")
+        : current.state.fixHistory;
       // 本轮待自动修复范围：本次启动的修复一旦命中其中任意一条，即视为范围已被消费。
       // 手动修复同样消费范围，避免重载 / 切回项目后入口恢复或后台补做再次派发。
       const reviewBefore = current.state.sessions.review;
@@ -6693,9 +6811,29 @@ function createEngine(api, options = {}) {
               ...(clearsDispatch ? { autoFixDispatchingAt: 0 } : {}),
             }
           : null;
+      const fixScopeLabel = isMultiBatch
+        ? t("fx.fix.scopeBatch", { count: liveIssues.length, batch: 1, total: batchTotal })
+        : t("fx.fix.scopeIssues", { count: liveIssues.length });
+      // 「修复记录」条目按整轮口径展示：其快照与计数覆盖全部 issue，
+      // 批次文案只用于当前会话卡片，两者不能共用（否则完成回看仍停在第一批）。
+      const fixHistoryScopeLabel = t("fx.fix.scopeIssues", { count: issues.length });
+      // 「修复记录」条目 id 取首批会话 id：续批只追加 sessionIds，不新增条目。
+      const historyId = conversationId;
       const nextState = {
         ...current.state,
         issues: markIssuesFixing(issuesBase, liveIssues.map((issue) => issue.id), conversationId),
+        fixHistory: pushFixHistory(historyBase, {
+          id: historyId,
+          conversationId,
+          sessionIds: [conversationId],
+          startedAt: runStartedAt,
+          finishedAt: 0,
+          status: "running",
+          scopeLabel: fixHistoryScopeLabel,
+          batchTotal,
+          issueIds: issues.map((issue) => issue.id),
+          issues: issues.map(fixHistoryIssueSnapshot),
+        }),
         sessions: {
           ...current.state.sessions,
           // 命中本轮待自动修复范围时一并清空：范围已由本次启动的修复消费；
@@ -6703,6 +6841,7 @@ function createEngine(api, options = {}) {
           ...(reviewNext ? { review: reviewNext } : {}),
           fix: {
             conversationId,
+            historyId,
             title,
             startedAt: at,
             // 分批修复共用同一本轮启动时间，用于自动清理时区分修复期间新发起的审查会话。
@@ -6711,9 +6850,7 @@ function createEngine(api, options = {}) {
             flowStartedAt,
             stageStartedAt: runStartedAt,
             status: "running",
-            scopeLabel: isMultiBatch
-              ? t("fx.fix.scopeBatch", { count: liveIssues.length, batch: 1, total: batchTotal })
-              : t("fx.fix.scopeIssues", { count: liveIssues.length }),
+            scopeLabel: fixScopeLabel,
             issueIds: liveIssues.map((issue) => issue.id),
             batchNumber: 1,
             batchTotal,
@@ -7034,6 +7171,36 @@ function createEngine(api, options = {}) {
     await saveState({ projectId: snapshot.project?.directoryId, state: nextState });
   }
 
+  // 删除单条修复记录：只移除历史条目，不改动 issue 与 issue 上的修复结论。
+  async function removeFixHistoryEntry(historyId) {
+    const token = captureProject();
+    const snapshot = store.get();
+    const projectId = snapshot.project?.directoryId;
+    if (!projectId || !historyId) return false;
+    const nextState = {
+      ...snapshot.state,
+      fixHistory: removeFixHistory(snapshot.state.fixHistory, historyId),
+    };
+    store.set({ state: nextState });
+    await saveState({ projectId, state: nextState, lifecycle: token?.stopEpoch });
+    setToast("info", t("fx.history.removed"));
+    return true;
+  }
+
+  // 清空全部修复记录：同样只影响「修复记录」页面，issue 列表保持原样。
+  async function clearFixHistoryEntries() {
+    const token = captureProject();
+    const snapshot = store.get();
+    const projectId = snapshot.project?.directoryId;
+    if (!projectId) return false;
+    if (!(Array.isArray(snapshot.state.fixHistory) && snapshot.state.fixHistory.length)) return true;
+    const nextState = { ...snapshot.state, fixHistory: [] };
+    store.set({ state: nextState });
+    await saveState({ projectId, state: nextState, lifecycle: token?.stopEpoch });
+    setToast("info", t("fx.history.cleared"));
+    return true;
+  }
+
   async function deleteIssue(issueId) {
     await applyDelete([issueId]);
   }
@@ -7184,6 +7351,10 @@ function createEngine(api, options = {}) {
       state = {
         ...snapshot.state,
         issues,
+        // 关闭运行中的修复卡片等于放弃本次跟踪：记录同步写「已停止」。
+        ...(sessionKey === "fix"
+          ? { fixHistory: finalizeFixHistory(snapshot.state.fixHistory, session, "stopped") }
+          : {}),
         sessions: {
           ...snapshot.state.sessions,
           [sessionKey]: { ...session, status: "dismissed", lastError: "" },
@@ -8327,6 +8498,8 @@ function createEngine(api, options = {}) {
     deleteIssue,
     applyDelete,
     openIssueLocation,
+    removeFixHistoryEntry,
+    clearFixHistoryEntries,
     openConversation,
     dismissActivity,
     openReviewDialog,

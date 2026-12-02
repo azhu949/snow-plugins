@@ -5,6 +5,7 @@ import { resolveEngine } from "../engine.js";
 import { currentStep, hasCleanupCandidates, listVisibleIssues } from "../issues.js";
 import { Stepper, ProjectPane, IssuesSection, ActivityCard, EmptyState, buildIssueView } from "./components.js";
 import { Dialogs } from "./dialogs.js";
+import { FixHistoryPage } from "./history.js";
 
 function PanelStatus({ text, detail }) {
   return h(
@@ -35,6 +36,8 @@ function FixBenchView({ api, onClose, resizable }) {
   // issue 列表视图偏好只属于当前面板会话：与状态 / 严重度筛选一样不落盘。
   // 默认按列表展示，需要合并同文件问题时再切到按文件。
   const [issueView, setIssueView] = useState("list");
+  // 页面切换：工作台 / 修复记录。修复记录只读，不参与当前轮次的操作。
+  const [page, setPage] = useState("bench");
   const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
   const toggleIssueGroup = useCallback((key) => {
     setCollapsedGroups((current) => {
@@ -202,40 +205,68 @@ function FixBenchView({ api, onClose, resizable }) {
           : null,
       ),
     ),
-    h(Stepper, { current: step, snapshot, t, api }),
     h(
       "div",
-      { className: "fx-body" },
-      h(ProjectPane, { snapshot, engine, api, t }),
+      { className: "fx-tabs", role: "tablist" },
       h(
-        "main",
-        { className: "fx-main" },
-        snapshot.activity
-          ? h(ActivityCard, {
-              // 切换项目会直接替换活动对象：按会话重建卡片，避免沿用上一会话的计时终点。
-              key: `${snapshot.activity.kind}:${snapshot.activity.conversationId}`,
-              activity: snapshot.activity,
-              engine,
-              api,
-              t,
-            })
-          : null,
-        hasIssues || snapshot.activity
-          ? h(IssuesSection, {
-              snapshot,
-              visible,
-              engine,
-              api,
-              t,
-              view: issueViewData,
-              viewMode: issueView,
-              onViewModeChange: setIssueView,
-              collapsedGroups,
-              onToggleGroup: toggleIssueGroup,
-            })
-          : h(EmptyState, { engine, api, t, cleanupAvailable: hasSessions }),
+        "button",
+        {
+          className: `fx-tab${page === "bench" ? " is-active" : ""}`,
+          role: "tab",
+          "aria-selected": page === "bench",
+          onClick: () => setPage("bench"),
+        },
+        iconEl(api, "Wrench", 12),
+        h("span", null, t("fx.tabs.bench")),
+      ),
+      h(
+        "button",
+        {
+          className: `fx-tab${page === "history" ? " is-active" : ""}`,
+          role: "tab",
+          "aria-selected": page === "history",
+          onClick: () => setPage("history"),
+        },
+        iconEl(api, "ListChecks", 12),
+        h("span", null, t("fx.tabs.history")),
       ),
     ),
+    page === "bench" ? h(Stepper, { current: step, snapshot, t, api }) : null,
+    page === "history"
+      ? h(FixHistoryPage, { snapshot, engine, api, t })
+      : h(
+          "div",
+          { className: "fx-body" },
+          h(ProjectPane, { snapshot, engine, api, t }),
+          h(
+            "main",
+            { className: "fx-main" },
+            snapshot.activity
+              ? h(ActivityCard, {
+                  // 切换项目会直接替换活动对象：按会话重建卡片，避免沿用上一会话的计时终点。
+                  key: `${snapshot.activity.kind}:${snapshot.activity.conversationId}`,
+                  activity: snapshot.activity,
+                  engine,
+                  api,
+                  t,
+                })
+              : null,
+            hasIssues || snapshot.activity
+              ? h(IssuesSection, {
+                  snapshot,
+                  visible,
+                  engine,
+                  api,
+                  t,
+                  view: issueViewData,
+                  viewMode: issueView,
+                  onViewModeChange: setIssueView,
+                  collapsedGroups,
+                  onToggleGroup: toggleIssueGroup,
+                })
+              : h(EmptyState, { engine, api, t, cleanupAvailable: hasSessions }),
+          ),
+        ),
     toast,
     h(Dialogs, { dialog: snapshot.dialog, snapshot, engine, api, t }),
     resizable ? resizeHandles() : null,

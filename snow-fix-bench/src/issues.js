@@ -1,5 +1,5 @@
 // issue 数据模型：合并、去重、状态流转与筛选排序。
-import { ISSUE_STATUS, SEVERITY, STORE_VERSION, SESSION_MISSING_POLLS, FALLBACK, VERIFY_STATUSES, STAGE_RUN_STALE_MS, STAGE_RUN_RECOVER_MS } from "./constants.js";
+import { ISSUE_STATUS, SEVERITY, STORE_VERSION, SESSION_MISSING_POLLS, FALLBACK, VERIFY_STATUSES, STAGE_RUN_STALE_MS, STAGE_RUN_RECOVER_MS, FIX_HISTORY_LIMIT } from "./constants.js";
 import { nowMs, uid, normalizeText } from "./util.js";
 import { normalizeSeverity, normalizeSeverityScope, severityRank, statusRank } from "./parse.js";
 import { normalizeCleanupSessionKinds } from "./settings.js";
@@ -624,6 +624,180 @@ function statusCounts(issues) {
   return counts;
 }
 
+// ==================== 修复流程历史 ====================
+
+// 每轮修复只保留一份 issue 快照：issue 之后被归档 / 删除也不影响回看。
+// 条数按 FIX_HISTORY_LIMIT 收敛，超出后自动丢弃最早的一轮。
+const FIX_HISTORY_ISSUE_MAX = 200;
+const FIX_HISTORY_FILE_MAX = 12;
+// summary / verification 是 AI 原文：回看只需要结论要点。10 轮 × 200 条快照每次
+// saveState 都会整份序列化，这里按码点截断，避免正文体积随轮次持续放大。
+// 阈值与修复 / 复审提示词的既有口径一致（摘要 300、验证 500）。
+const FIX_HISTORY_SUMMARY_MAX = 300;
+const FIX_HISTORY_VERIFY_MAX = 500;
+const FIX_HISTORY_STATUSES = new Set(["running", "done", "error", "stopped"]);
+const FIX_RESULT_VALUES = new Set(["fixed", "not_found", "blocked"]);
+
+// 启动修复时的 issue 快照：只保留回看需要的字段，结果字段等待修复回写。
+function fixHistoryIssueSnapshot(issue) {
+  return {
+    id: String(issue?.id || ""),
+    title: String(issue?.title || ""),
+    location: String(issue?.location || ""),
+    severity:
+      issue?.severity === SEVERITY.critical || issue?.severity === SEVERITY.major || issue?.severity === SEVERITY.minor
+        ? issue.severity
+        : SEVERITY.major,
+    status: String(issue?.status || ISSUE_STATUS.open),
+    result: "",
+    summary: "",
+    files: [],
+    verification: "",
+    at: 0,
+  };
+}
+
+// 超长文本按码点截断：UTF-16 长度不超上限时直接返回，超限时才切分，
+// 既避免常态复制字符串，也不会把代理对截成半个字符。
+function clipHistoryText(value, limit) {
+  const text = String(value || "");
+  if (text.length <= limit) return text;
+  return Array.from(text).slice(0, limit).join("");
+}
+
+function normalizeFixHistoryIssue(raw) {
+  if (!raw || typeof raw !== "object" || !raw.id) return null;
+  const status = String(raw.status || "");
+  const known = [ISSUE_STATUS.open, ISSUE_STATUS.fixing, ISSUE_STATUS.fixed, ISSUE_STATUS.notFound, ISSUE_STATUS.archived];
+  return {
+    id: String(raw.id),
+    title: String(raw.title || ""),
+    location: String(raw.location || ""),
+    severity:
+      raw.severity === SEVERITY.critical || raw.severity === SEVERITY.major || raw.severity === SEVERITY.minor
+        ? raw.severity
+        : SEVERITY.major,
+    status: known.includes(status) ? status : ISSUE_STATUS.open,
+    result: FIX_RESULT_VALUES.has(raw.result) ? raw.result : "",
+    summary: clipHistoryText(raw.summary, FIX_HISTORY_SUMMARY_MAX),
+    files: Array.isArray(raw.files)
+      ? Array.from(new Set(raw.files.map((file) => String(file || "").trim()).filter(Boolean))).slice(
+          0,
+          FIX_HISTORY_FILE_MAX,
+        )
+      : [],
+    verification: clipHistoryText(raw.verification, FIX_HISTORY_VERIFY_MAX),
+    at: Number(raw.at) || 0,
+  };
+}
+
+function normalizeFixHistoryEntry(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const conversationId = String(raw.conversationId || raw.id || "").trim();
+  if (!conversationId) return null;
+  const issues = Array.isArray(raw.issues)
+    ? raw.issues.map(normalizeFixHistoryIssue).filter(Boolean).slice(0, FIX_HISTORY_ISSUE_MAX)
+    : [];
+  return {
+    id: String(raw.id || conversationId),
+    conversationId,
+    // 分批修复会切换会话：全部批次 id 都保留，回看时能对应到会话台账。
+    sessionIds: Array.isArray(raw.sessionIds)
+      ? Array.from(new Set(raw.sessionIds.map((id) => String(id || "").trim()).filter(Boolean)))
+      : [conversationId],
+    startedAt: Number(raw.startedAt) || 0,
+    finishedAt: Number(raw.finishedAt) || 0,
+    status: FIX_HISTORY_STATUSES.has(raw.status) ? raw.status : "running",
+    scopeLabel: String(raw.scopeLabel || ""),
+    batchTotal: Math.max(1, Number(raw.batchTotal) || 1),
+    issueIds: Array.isArray(raw.issueIds)
+      ? raw.issueIds.map(String).filter(Boolean)
+      : issues.map((issue) => issue.id),
+    issues,
+  };
+}
+
+// 归一化只保留最近 FIX_HISTORY_LIMIT 条：数组按时间正序存放，末尾是最新一轮。
+function normalizeFixHistory(raw) {
+  const list = Array.isArray(raw) ? raw.map(normalizeFixHistoryEntry).filter(Boolean) : [];
+  const seen = new Set();
+  const result = [];
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const entry = list[index];
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    result.unshift(entry);
+    if (result.length >= FIX_HISTORY_LIMIT) break;
+  }
+  return result;
+}
+
+function pushFixHistory(history, entry) {
+  const normalized = normalizeFixHistoryEntry(entry);
+  const base = normalizeFixHistory(history);
+  if (!normalized) return base;
+  // 同一轮重复登记（重试 / 重连）时按 id 覆盖，不产生重复条目。
+  return [...base.filter((item) => item.id !== normalized.id), normalized].slice(-FIX_HISTORY_LIMIT);
+}
+
+function updateFixHistory(history, id, updater) {
+  const key = String(id || "");
+  const base = normalizeFixHistory(history);
+  if (!key) return base;
+  return base.map((item) => {
+    if (item.id !== key) return item;
+    const next = typeof updater === "function" ? updater(item) : { ...item, ...updater };
+    return normalizeFixHistoryEntry({ ...item, ...next }) || item;
+  });
+}
+
+function removeFixHistory(history, id) {
+  const key = String(id || "");
+  return normalizeFixHistory(history).filter((item) => item.id !== key);
+}
+
+// 读取侧兜底：历史条目只在启动时写入一次 running，旧数据里中断 / 停止 / 手动收尾的
+// 轮次不会再有机会写盘。这里按当前修复会话的终态收敛对应条目，重开工作台后不再误显示「进行中」。
+const FIX_HISTORY_STATUS_BY_SESSION = {
+  done: "done",
+  error: "error",
+  detached: "stopped",
+  dismissed: "stopped",
+};
+
+function reconcileFixHistoryStatus(history, fixSession) {
+  if (!fixSession) return history;
+  const mapped = FIX_HISTORY_STATUS_BY_SESSION[String(fixSession.status || "")];
+  const historyId =
+    String(fixSession.historyId || "") ||
+    String(
+      (Array.isArray(fixSession.sessionIds) ? fixSession.sessionIds[0] : "") || fixSession.conversationId || "",
+    );
+  if (!historyId) return history;
+  // 分批修复每批结束时会先把会话写成 done、再异步创建下一批：仍有待派发队列
+  // 且未到末批时这个 done 只是中间态，按「已停止」收敛，避免整轮被误判为完成。
+  const queuePending = Array.isArray(fixSession.queue) && fixSession.queue.length > 0;
+  const hasNextBatch = Number(fixSession.batchNumber || 0) < Number(fixSession.batchTotal || 0);
+  const resolved = mapped === "done" && queuePending && hasNextBatch ? "stopped" : mapped;
+  const finishedAt = nowMs();
+  // 当前修复会话可追踪的全部会话：用于识别被新一轮整体替换、不再回写结果的旧条目。
+  const trackedIds = new Set(
+    [fixSession.conversationId, ...(Array.isArray(fixSession.sessionIds) ? fixSession.sessionIds : [])]
+      .map(String)
+      .filter(Boolean),
+  );
+  return normalizeFixHistory(history).map((record) => {
+    if (record.status !== "running") return record;
+    const recordIds = [record.conversationId, ...(Array.isArray(record.sessionIds) ? record.sessionIds : [])];
+    const isCurrent = record.id === historyId || recordIds.some((id) => trackedIds.has(String(id)));
+    // 运行中但与当前修复会话无交集的条目：旧轮次已被新一轮替换，结果回写通道
+    // 已断开，按停止跟踪收敛，避免「修复记录」永久显示「进行中」。
+    if (!isCurrent) return { ...record, status: "stopped", finishedAt: record.finishedAt || finishedAt };
+    if (!resolved) return record;
+    return { ...record, status: resolved, finishedAt: record.finishedAt || finishedAt };
+  });
+}
+
 function createIssueState(project) {
   return {
     version: STORE_VERSION,
@@ -639,6 +813,8 @@ function createIssueState(project) {
     // 会话台账：本插件创建过的全部会话。sessions 只保留当前一轮，
     // 分批修复的中间批次与历史审查会话只有台账能覆盖，清理时按类型统一处理。
     conversationLog: [],
+    // 最近修复流程：每轮一份 issue 快照，供「修复记录」页面回看。
+    fixHistory: [],
     lastReviewAt: 0,
     // 本轮自动 / 手动清理结果：面板据此隐藏「清理」入口，重载后也不会重复执行。
     cleanupRun: null,
@@ -690,6 +866,9 @@ function normalizeSession(raw) {
   // 「读取时的判断」固化成持久的 error，无法与真实失败区分。
   return {
     conversationId: String(raw.conversationId),
+    // 本轮在「修复记录」中的条目 id：首批会话创建时写入，续批与收尾共用。
+    // 旧数据缺失时读取方回退 sessionIds[0] / conversationId。
+    historyId: String(raw.historyId || ""),
     title: String(raw.title || ""),
     startedAt,
     // 本轮修复的启动时间：续批会把 startedAt 刷成最新一批，自动清理判断审查会话来源时
@@ -1091,6 +1270,7 @@ function normalizeIssueState(raw, project) {
     issues: Array.isArray(raw.issues) ? raw.issues.map(normalizeIssue).filter(Boolean) : [],
     sessions,
     conversationLog,
+    fixHistory: reconcileFixHistoryStatus(normalizeFixHistory(raw.fixHistory), sessions.fix),
     cleanupRun: normalizeCleanupRun(raw.cleanupRun),
     lastReviewAt: Number(raw.lastReviewAt) || 0,
     updatedAt: Number(raw.updatedAt) || nowMs(),
@@ -1193,6 +1373,11 @@ export {
   statusCounts,
   createIssueState,
   normalizeIssueState,
+  fixHistoryIssueSnapshot,
+  normalizeFixHistory,
+  pushFixHistory,
+  updateFixHistory,
+  removeFixHistory,
   isSessionBusy,
   isSessionPossiblyRunning,
   isStructuredRetryError,
