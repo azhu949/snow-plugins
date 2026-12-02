@@ -1460,8 +1460,12 @@ function createEngine(api, options = {}) {
 
   // 项目覆盖只接受执行字段：弹窗按作用域分开发起，其余设置仍走全局设置。
   // 先读后合，避免读取失败时把磁盘上的其它字段抹掉。
-  async function setProjectSettings(patch) {
-    const guard = captureProject();
+  async function setProjectSettings(patch, options = {}) {
+    // 写盘键必须绑定调用方冻结的项目 token：设置弹窗的保存流程在项目侧写入之前
+    // 还有一次全局写盘 await，期间切换项目会让 captureProject() 拿到新项目，把本项目的
+    // 执行字段或清除覆盖的空对象写到另一个项目上。带 guard 时一律用它，写盘键与
+    // 落盘前后的代次校验都落在同一个项目生命周期上。
+    const guard = options?.guard || captureProject();
     // 返回结果的 persisted 只表示「是否写盘成功」，各类失败都带 error，据此与 persisted 区分：
     // 1) 项目已切换（前置校验）：未写盘、未改内存，persisted 为 false；
     // 2) 读取基线失败（strict 重读）：未写盘、未改内存，persisted 为 false；
@@ -1512,12 +1516,16 @@ function createEngine(api, options = {}) {
       // 清除时写入空对象：读取侧把「没有任何执行字段」视为未覆盖。
       await api.storage.setJson(PROJECT_SETTINGS_PREFIX + guard.directoryId, next || {});
     } catch (error) {
-      setToast(
-        "error",
-        t("fx.settings.failed", {
-          error: String(error?.cause?.message || error?.message || error),
-        }),
-      );
+      // 保存流程里的「清除项目覆盖」失败时全局设置可能已经落盘，通用失败文案会误导用户；
+      // 这类调用方传 silentToast，改为自己给出区分过的提示。
+      if (!options?.silentToast) {
+        setToast(
+          "error",
+          t("fx.settings.failed", {
+            error: String(error?.cause?.message || error?.message || error),
+          }),
+        );
+      }
       // 写盘失败：磁盘仍是旧值，本函数又在写盘成功之后才改内存，此处磁盘与内存都未变，
       // persisted 必须为 false。带 error 即区别于 setSettings 的「仅内存生效」返回。
       return { ok: false, persisted: false, error };
@@ -1593,7 +1601,13 @@ function createEngine(api, options = {}) {
   }
 
   async function setSettings(patch, options = {}) {
-    if (options?.scope === "project") return await setProjectSettings(patch);
+    if (options?.scope === "project") {
+      // guard 由调用方在发起写入时冻结：省略时按调用时的当前项目取键，与既有语义一致。
+      return await setProjectSettings(patch, {
+        guard: options?.guard,
+        silentToast: options?.silentToast,
+      });
+    }
     const before = store.get();
     let base = before.settingsGlobal || before.settings;
     let loaded = !before.settingsLoadFailed;
@@ -7773,6 +7787,8 @@ function createEngine(api, options = {}) {
       verifyAfterFix: globalSettings.verifyAfterFix,
       // 自动暂存默认关闭：旧设置没有该键时按 false 展示与比较。
       autoStageAfterFix: globalSettings.autoStageAfterFix === true,
+      // 修复执行胶囊默认显示：旧设置没有该键时按显示处理。
+      showMonitor: globalSettings.showMonitor !== false,
       issueSeverities: [...globalSettings.issueSeverities],
       // 审查方式可能尚未写入存储：缺失时按默认值展示与比较。
       reviewMode: normalizeReviewMode(globalSettings.reviewMode),
@@ -7786,6 +7802,9 @@ function createEngine(api, options = {}) {
         baseline,
         settingsScope: scope,
         projectName: snapshot.project?.name || "",
+        // 弹窗所属项目：保存流程中全局写盘是 await，期间切换项目会让项目侧写入
+        // （含清除覆盖用的空对象）落到另一个项目，因此把目标目录冻结在打开时。
+        directoryId: String(snapshot.project?.directoryId || ""),
         globalApiProfile,
         globalModel,
         globalParallelLimit,
@@ -7819,6 +7838,7 @@ function createEngine(api, options = {}) {
         autoCleanupSessionKinds: [...baseline.autoCleanupSessionKinds],
         verifyAfterFix: baseline.verifyAfterFix,
         autoStageAfterFix: baseline.autoStageAfterFix,
+        showMonitor: baseline.showMonitor,
         issueSeverities: [...baseline.issueSeverities],
         reviewMode: baseline.reviewMode,
       },
@@ -7923,19 +7943,17 @@ function createEngine(api, options = {}) {
     if (apiProfile === normalizeApiProfile(dialog.apiProfile)) return;
     const scope = dialog.settingsScope === "project" ? "project" : "global";
     // 先写入 apiProfile：ensureApiModels 从 store 读取当前表单来判定渠道。
-    store.set({
-      dialog: {
-        ...dialog,
-        apiProfile,
-        // 表单模型回到「跟随供应商默认 / 跟随全局设置」：保存时按既有 patch 口径把空模型
-        // 写回（项目作用域即删除模型覆盖），不再下发旧渠道的模型名。
-        model: "",
-        models: [],
-        modelsState: "idle",
-        modelsProfile: "",
-        // 该作用域的模型草稿仍是旧渠道的编辑：一并丢弃，避免切走再切回时被填回表单。
-        scopeDrafts: dropScopeDraft(dialog.scopeDrafts, scope, "model"),
-      },
+    // 走 updateDialog：选择档案属于一次新的编辑意图，需同时清除「只重试清除」标记。
+    updateDialog({
+      apiProfile,
+      // 表单模型回到「跟随供应商默认 / 跟随全局设置」：保存时按既有 patch 口径把空模型
+      // 写回（项目作用域即删除模型覆盖），不再下发旧渠道的模型名。
+      model: "",
+      models: [],
+      modelsState: "idle",
+      modelsProfile: "",
+      // 该作用域的模型草稿仍是旧渠道的编辑：一并丢弃，避免切走再切回时被填回表单。
+      scopeDrafts: dropScopeDraft(dialog.scopeDrafts, scope, "model"),
     });
     void ensureApiModels();
   }
@@ -8000,6 +8018,14 @@ function createEngine(api, options = {}) {
     // 执行字段（API 供应商 / 并行上限）按弹窗里的作用域分开提交：「仅当前项目」只写
     // 当前项目的覆盖记录，其余设置与「全局默认」作用域下的执行字段都写全局设置。
     const scope = dialog.settingsScope === "project" ? "project" : "global";
+    // 「全局默认」= 本项目重新跟随全局：项目已有独立执行覆盖时，保存会一并清除它。
+    // 否则用户切回全局默认后既看不到清除入口，也改不掉已写下的项目覆盖。
+    const clearProjectOverride = scope === "global" && Boolean(dialog.hasProjectOverride);
+    // 上一次保存已经把全局设置与项目覆盖写盘，只有清除本项目的执行覆盖失败：本次只重试清除这一步，
+    // 不再重复提交全局写盘。用户继续编辑表单后，该标记由 updateDialog 统一清除。
+    // 旁路只在本次确实还有待清除的项目覆盖时生效：标记残留而覆盖已不存在时若继续跳过写盘，
+    // 会出现「什么都没写却提示保存成功」。
+    const clearRetryOnly = Boolean(dialog.clearRetryPending) && clearProjectOverride;
     // 只提交用户相对打开弹窗时的基线真正改动过的字段：读取失败后重读成功时，
     // 未改动字段保持存储里的原值，而不是被弹窗展示的默认值覆盖。
     // 基线里只有非执行字段，执行字段按作用域单独比较。
@@ -8082,6 +8108,10 @@ function createEngine(api, options = {}) {
     if (Boolean(dialog.autoStageAfterFix) !== Boolean(baseline.autoStageAfterFix)) {
       globalPatch.autoStageAfterFix = Boolean(dialog.autoStageAfterFix);
     }
+    // 修复执行胶囊的显示开关：改动时才提交；关闭写 false，重新开启时该键被归一化丢弃、回到默认显示。
+    if (Boolean(dialog.showMonitor) !== Boolean(baseline.showMonitor)) {
+      globalPatch.showMonitor = Boolean(dialog.showMonitor);
+    }
     if (!sameSeverityScope(dialog.issueSeverities, baseline.issueSeverities)) {
       globalPatch.issueSeverities = dialog.issueSeverities;
     }
@@ -8095,12 +8125,33 @@ function createEngine(api, options = {}) {
     }
     const hasGlobalPatch = Object.keys(globalPatch).length > 0;
     const hasProjectPatch = Object.keys(projectPatch).length > 0;
-    if (!hasGlobalPatch && !hasProjectPatch) {
+    if (!hasGlobalPatch && !hasProjectPatch && !clearProjectOverride) {
       // 没有任何改动：不写盘，避免拿弹窗里的值制造一次无意义的存储写入。
       store.set({ dialog: null });
       setToast("success", t("fx.settings.unchanged"));
       return;
     }
+    // 项目侧写入必须绑定打开弹窗时的项目：全局写盘是 await，期间切换项目时
+    // setProjectSettings 会按「当前项目」取键，把本项目的执行字段或清除覆盖的空对象
+    // 写到另一个项目上，误删对方的执行覆盖。这里把保存发起时的项目 token（含代次）
+    // 冻结下来并随项目侧写入透传，失配时整次保存中止，不留下半份写入。
+    const dialogProjectId = String(dialog.directoryId || "");
+    const saveGuard = captureProject();
+    const reportProjectSwitched = () => {
+      // 切换项目后弹窗已被关闭，内联错误无法展示：同时给一次 toast。
+      setDialogError("settings", t("fx.error.projectSwitched"));
+      setToast("error", t("fx.error.projectSwitched"));
+    };
+    if (
+      !saveGuard ||
+      !isProjectCurrent(saveGuard) ||
+      String(saveGuard.directoryId || "") !== dialogProjectId
+    ) {
+      reportProjectSwitched();
+      return;
+    }
+    // 项目作用域写入统一带同一个冻结 token：以后新增项目侧写入不会再退回「当前项目」。
+    const projectWriteOptions = { scope: "project", guard: saveGuard };
     const showSaveFailure = (result) => {
       setDialogError(
         "settings",
@@ -8111,18 +8162,54 @@ function createEngine(api, options = {}) {
             }),
       );
     };
-    if (hasGlobalPatch) {
+    // 项目已切换时错误原因固定为 projectSwitched：此时弹窗已关闭，showSaveFailure
+    // 只写一处看不见的内联错误，改用 toast 才算给用户交代。
+    const showProjectAwareFailure = (result) => {
+      if (!isProjectCurrent(saveGuard)) {
+        reportProjectSwitched();
+        return;
+      }
+      showSaveFailure(result);
+    };
+    if (hasGlobalPatch && !clearRetryOnly) {
       const result = await setSettings(globalPatch);
       if (!result.ok) {
         showSaveFailure(result);
         return;
       }
+      // 全局写盘期间切换了项目：项目侧写入必须中止，否则会落到新项目。
+      if (!isProjectCurrent(saveGuard)) {
+        reportProjectSwitched();
+        return;
+      }
     }
     // 项目覆盖放在全局之后提交：全局写盘失败时不留下半份项目覆盖，弹窗也保持打开便于重试。
-    if (hasProjectPatch) {
-      const result = await setSettings(projectPatch, { scope: "project" });
+    if (hasProjectPatch && !clearRetryOnly) {
+      const result = await setSettings(projectPatch, projectWriteOptions);
       if (!result.ok) {
-        showSaveFailure(result);
+        showProjectAwareFailure(result);
+        return;
+      }
+    }
+    // 全局作用域保存即让本项目重新跟随全局：写空对象清除本项目的执行覆盖，
+    // 读取侧把「没有任何执行字段」视为未覆盖，生效值随即回到全局默认。
+    if (clearProjectOverride) {
+      const result = await setSettings({}, { ...projectWriteOptions, silentToast: true });
+      if (!result.ok) {
+        if (!isProjectCurrent(saveGuard)) {
+          reportProjectSwitched();
+          return;
+        }
+        // 全局写入此时可能已经落盘：不能再说成「设置保存失败」，否则用户会误判全局设置
+        // 也未生效并重复保存。文案区分本次是否还写了全局设置，并标记下次保存只重试清除。
+        const detail = String(result.error?.cause?.message || result.error?.message || result.error || "");
+        const message = t(
+          hasGlobalPatch ? "fx.settings.partialSaveClearFailed" : "fx.settings.clearOverrideFailed",
+          { error: detail },
+        );
+        updateDialog({ clearRetryPending: true });
+        setDialogError("settings", message);
+        setToast("error", message);
         return;
       }
     }
@@ -8132,20 +8219,26 @@ function createEngine(api, options = {}) {
     // 提示里必须分别说明，否则用户会误以为这些改动只影响当前项目。
     setToast(
       "success",
-      scope === "project" && hasGlobalPatch
-        ? hasProjectPatch && projectName
-          ? t("fx.settings.savedScopeMixed", { project: projectName })
-          : t("fx.settings.savedGlobalOnly")
-        : hasProjectPatch && projectName
-          ? t("fx.settings.savedScope", { project: projectName })
-          : t("fx.settings.saved"),
+      clearProjectOverride
+        ? t("fx.settings.savedGlobalCleared")
+        : scope === "project" && hasGlobalPatch
+          ? hasProjectPatch && projectName
+            ? t("fx.settings.savedScopeMixed", { project: projectName })
+            : t("fx.settings.savedGlobalOnly")
+          : hasProjectPatch && projectName
+            ? t("fx.settings.savedScope", { project: projectName })
+            : t("fx.settings.saved"),
     );
   }
 
   function updateDialog(patch) {
     const dialog = store.get().dialog;
     if (!dialog) return;
-    store.set({ dialog: { ...dialog, ...patch } });
+    // 设置弹窗的「只重试清除」标记表示上次保存只剩清除项目覆盖失败：用户之后任何一次字段
+    // 写入都代表新的保存意图，必须一并清除，否则这批改动静默丢失。
+    // patch 里显式给出的值优先，保存失败时仍可把标记置位。
+    const next = dialog.type === "settings" ? { clearRetryPending: false, ...patch } : patch;
+    store.set({ dialog: { ...dialog, ...next } });
   }
 
   async function confirmDialog() {

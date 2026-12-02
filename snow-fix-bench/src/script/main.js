@@ -188,6 +188,20 @@ function mount() {
   monitorRoot.className = "fx-monitor-root";
   document.body.append(monitorRoot);
 
+  // 「显示修复执行胶囊」是脚本级显示偏好：关闭后只隐藏监控浮层，后台跟踪与登记照常。
+  // 设置会在启动后异步读入，保存时也会走同一条 store：订阅一次即可覆盖两种情况。
+  let monitorShown = null;
+  function syncMonitorVisibility() {
+    const show = engine.store.get().settings?.showMonitor !== false;
+    if (show === monitorShown) return;
+    monitorShown = show;
+    monitorRoot.classList.toggle("is-hidden", !show);
+    // 重新显示时元素刚恢复布局盒：按保存位置补一次夹取，避免出现在视口外。
+    if (show) requestAnimationFrame(() => applyMonitorPosition(readMonitorPosition()));
+  }
+  const unsubscribeMonitorVisibility = engine.store.subscribe(syncMonitorVisibility);
+  syncMonitorVisibility();
+
   let chatLauncherButton = null;
   let lastAttachAt = 0;
   let attachBurst = 0;
@@ -1006,6 +1020,7 @@ function mount() {
     launcherScheduled = false;
     clearInterval(launcherWatchTimer);
     unsubscribeMonitorLayout();
+    unsubscribeMonitorVisibility();
     root.removeEventListener("pointerdown", onPointerDown);
     root.removeEventListener("dblclick", onDoubleClick);
     monitorRoot.removeEventListener("pointerdown", onMonitorPointerDown);

@@ -75,6 +75,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   verifyAfterFix: false,
   // 纳入修复范围的严重程度：只有范围内的审查结论才会写入 issue 清单。
   issueSeverities: [...DEFAULT_ISSUE_SEVERITIES],
+  // 修复执行胶囊（窗口顶部的监控浮层）默认显示：关闭只隐藏界面，后台跟踪照常。
+  showMonitor: true,
 });
 
 function clamp(value, min, max) {
@@ -218,6 +220,10 @@ function normalizeSettings(raw) {
   // 与 reviewMode 同理，避免给旧存储补默认键、改写既有配置结构。
   if (raw && raw.autoStageAfterFix === true) {
     settings.autoStageAfterFix = true;
+  }
+  // 修复执行胶囊默认显示：只在用户显式关闭时写回，避免给旧存储补默认键。
+  if (raw && raw.showMonitor === false) {
+    settings.showMonitor = false;
   }
   // 自动修复的显式确认凭据：只有确认过 opt-in 且记录了确认时间才保留。
   // 旧记录的 autoFixOptIn 推断只代表历史偏好，不构成本版本的确认凭据；

@@ -2875,6 +2875,11 @@ body.fx-resizing {
   pointer-events: none;
 }
 
+/* 设置里关闭「显示修复执行胶囊」：整个监控浮层不渲染，后台跟踪不受影响。 */
+.fx-monitor-root.is-hidden {
+  display: none;
+}
+
 .fx-monitor-root > * {
   pointer-events: auto;
 }

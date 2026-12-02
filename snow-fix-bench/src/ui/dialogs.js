@@ -903,7 +903,7 @@ function CleanupDialog({ dialog, snapshot, engine, api, t }) {
               "button",
               {
                 type: "button",
-                className: "fx-btn small ghost",
+                className: "fx-btn small",
                 disabled: busy,
                 onClick: () => setPendingAll(null),
               },
@@ -1636,6 +1636,7 @@ function hasPendingSettingsChanges(dialog) {
   if ((dialog.autoCleanupAction || "archive") !== (baseline.autoCleanupAction || "archive")) return true;
   if (Boolean(dialog.verifyAfterFix) !== Boolean(baseline.verifyAfterFix)) return true;
   if (Boolean(dialog.autoStageAfterFix) !== Boolean(baseline.autoStageAfterFix)) return true;
+  if (Boolean(dialog.showMonitor) !== Boolean(baseline.showMonitor)) return true;
   if (!sameSeveritySelection(dialog.issueSeverities, baseline.issueSeverities)) return true;
   if (
     normalizeCleanupSessionKinds(dialog.autoCleanupSessionKinds).join("|") !==
@@ -1688,6 +1689,9 @@ function SettingsDialog({ dialog, engine, api, t }) {
   const [busy, setBusy] = useState(false);
   // 关闭确认：直接丢弃未保存改动是设置页最常见的误操作，先给一次明确回退机会。
   const [discardArmed, setDiscardArmed] = useState(false);
+  // 清除确认：全局作用域下保存会清除本项目的独立执行设置；若本次还带有其它改动，
+  // 先要求一次明确确认，避免顺手改一个开关就把项目覆盖静默删掉。
+  const [clearArmed, setClearArmed] = useState(false);
   const severities = Array.isArray(dialog.issueSeverities)
     ? dialog.issueSeverities
     : DEFAULT_ISSUE_SEVERITIES;
@@ -1735,12 +1739,19 @@ function SettingsDialog({ dialog, engine, api, t }) {
   const parallelDescId = useId();
 
   const dirty = hasPendingSettingsChanges(dialog);
+  // 「全局默认」下保存会清除本项目的执行覆盖：即使表单没有任何改动，也要让保存可用，
+  // 否则用户切回全局默认后既没有改动项也没有清除入口，无法恢复跟随全局。
+  const clearProjectOverrideOnSave = scope === "global" && Boolean(dialog.hasProjectOverride);
+  const canSave = dirty || clearProjectOverrideOnSave;
   const projectName = String(dialog.projectName || "").trim();
 
-  // 编辑任何字段都收起「放弃改动」确认，避免确认条停留在已经变化的表单上。
+  // 编辑任何字段都收起「放弃改动」与「保存并清除」确认，避免确认条停留在已经变化的表单上。
+  // 同时清除「只重试清除」标记：用户继续编辑即视为新的保存意图，否则本次改动不会写盘。
   const patch = (value) => {
     setDiscardArmed(false);
-    engine.updateDialog(dialog.error ? { ...value, error: "" } : value);
+    setClearArmed(false);
+    const next = { ...value, clearRetryPending: false };
+    engine.updateDialog(dialog.error ? { ...next, error: "" } : next);
   };
 
   // 档案显示名：优先宿主的 displayName，取不到时回退档案名；空值表示跟随宿主激活档案。
@@ -1832,7 +1843,28 @@ function SettingsDialog({ dialog, engine, api, t }) {
       engine.closeDialog();
       return;
     }
+    // 关闭确认与保存确认互斥：只保留当前这一条确认条。
+    setClearArmed(false);
     setDiscardArmed(true);
+  };
+
+  // 保存入口：全局作用域下只要本项目仍有执行覆盖，保存前一律先确认「保存并清除」，
+  // 防止用户在「全局默认」页里随手点一次保存就把本项目的独立执行设置静默删掉。
+  // 即使本次没有任何其它改动，清除也必须经过确认：与「有改动才需确认」的口径保持一致。
+  const requestSave = async (force = false) => {
+    if (busy) return;
+    if (!force && clearProjectOverrideOnSave) {
+      setDiscardArmed(false);
+      setClearArmed(true);
+      return;
+    }
+    setClearArmed(false);
+    setBusy(true);
+    try {
+      await engine.confirmDialog();
+    } finally {
+      setBusy(false);
+    }
   };
 
   const body = h(
@@ -1940,7 +1972,8 @@ function SettingsDialog({ dialog, engine, api, t }) {
                   "button",
                   {
                     type: "button",
-                    className: "fx-btn small ghost",
+                    // 带描边的常规按钮：此前用 ghost 收成纯文字，用户看不出这里可以点。
+                    className: "fx-btn small",
                     disabled: busy,
                     onClick: async () => {
                       setBusy(true);
@@ -2253,6 +2286,27 @@ function SettingsDialog({ dialog, engine, api, t }) {
           : null,
       ),
     ),
+    // 五、界面：只影响本地显示，不改变执行行为。
+    h(
+      "section",
+      { className: "fx-settings-section" },
+      h("div", { className: "fx-settings-section-title" }, t("fx.settings.groupInterface")),
+      // 显示开关同样写全局默认：项目作用域下也要说明写入范围。
+      scope === "project"
+        ? h("div", { className: "fx-hint" }, t("fx.settings.groupGlobalNote"))
+        : null,
+      h(
+        "div",
+        { className: "fx-settings-card" },
+        switchRow(
+          t("fx.settings.showMonitor"),
+          t("fx.settings.showMonitorHint"),
+          t("fx.settings.showMonitorHintDetail"),
+          dialog.showMonitor !== false,
+          (checked) => patch({ showMonitor: checked }),
+        ),
+      ),
+    ),
   );
   const footer = h(
     "div",
@@ -2275,18 +2329,46 @@ function SettingsDialog({ dialog, engine, api, t }) {
           ),
         )
       : null,
+    // 清除确认条：保存会删掉本项目的独立执行设置，即使本次没有其它改动也要确认。
+    clearArmed
+      ? h(
+          "div",
+          { className: "fx-discard-bar", role: "alert" },
+          h("span", { className: "fx-hint" }, t("fx.settings.clearProjectConfirm")),
+          h(
+            "button",
+            { type: "button", className: "fx-btn small", onClick: () => setClearArmed(false) },
+            t("fx.settings.cancel"),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "fx-btn small danger",
+              disabled: busy,
+              onClick: () => void requestSave(true),
+            },
+            t("fx.settings.clearProjectConfirmOk"),
+          ),
+        )
+      : null,
     h(
       "div",
       { className: "fx-settings-foot" },
       // 保存按钮不可用时要说明原因：无改动、输入非法、正在保存。
+      // 清除说明常驻：即使本次还有其它未保存改动，也不能把「保存会清除本项目设置」挤掉。
       h(
         "span",
         { className: `fx-hint${parallelInvalid ? " is-error" : ""}`, role: "status", "aria-live": "polite" },
         parallelInvalid
           ? t("fx.settings.parallelInvalid", { min: MIN_PARALLEL_LIMIT, max: MAX_PARALLEL_LIMIT })
-          : dirty
-            ? t("fx.settings.unsaved")
-            : "",
+          : dirty && clearProjectOverrideOnSave
+            ? t("fx.settings.unsavedWithClear")
+            : dirty
+              ? t("fx.settings.unsaved")
+              : clearProjectOverrideOnSave
+                ? t("fx.settings.scopeGlobalSaveHint")
+                : "",
       ),
       h(
         "div",
@@ -2301,15 +2383,8 @@ function SettingsDialog({ dialog, engine, api, t }) {
           {
             type: "button",
             className: "fx-btn primary",
-            disabled: busy || parallelInvalid || !dirty,
-            onClick: async () => {
-              setBusy(true);
-              try {
-                await engine.confirmDialog();
-              } finally {
-                setBusy(false);
-              }
-            },
+            disabled: busy || parallelInvalid || !canSave,
+            onClick: () => void requestSave(),
           },
           busy ? iconEl(api, "Loader2", 12, 1.9, "fx-spin") : null,
           t(busy ? "fx.settings.saving" : "fx.settings.save"),
