@@ -20227,6 +20227,7 @@ var ROUTES = {
   composeServices: "/compose/services",
   composeAction: "/compose/action",
   task: "/task",
+  taskLatest: "/task/latest",
   taskCancel: "/task/cancel",
   sshStatus: "/ssh/status",
   sshConnect: "/ssh/connect",
@@ -22762,6 +22763,7 @@ var MAX_TASKS = 20;
 var MAX_LINES = 2e3;
 var MAX_LINE_CHARS = 1e3;
 var tailText3 = (text, max) => text.length > max ? text.slice(-max) : text;
+var projectRoot = (value) => typeof value === "string" ? value.trim() : "";
 var SECRET_VALUE_FLAGS = /* @__PURE__ */ new Set(["-e", "--env", "--build-arg"]);
 var SECRET_INLINE_FLAG = /^(--env|--build-arg|-e)=(.*)$/;
 var maskPair = (value) => {
@@ -22817,12 +22819,13 @@ function createTaskRunner({ log = () => {
     }
   };
   const nextId = () => `t${Date.now().toString(36)}-${(seq++).toString(36)}`;
-  const start2 = ({ kind, title, args, cwd }) => {
+  const start2 = ({ kind, title, args, cwd, root }) => {
     const id = nextId();
     const task = {
       id,
       kind,
       title: String(title || kind),
+      root: projectRoot(root),
       status: "running",
       lines: [],
       lineSeq: 0,
@@ -22891,12 +22894,13 @@ function createTaskRunner({ log = () => {
     log(`任务开始 ${task.id}（${task.kind}）：docker ${maskCommandArgs(args).join(" ")}`);
     return { id: task.id, task };
   };
-  const startCustom = ({ kind, title, run }) => {
+  const startCustom = ({ kind, title, run, root }) => {
     const id = nextId();
     const task = {
       id,
       kind,
       title: String(title || kind),
+      root: projectRoot(root),
       status: "running",
       lines: [],
       lineSeq: 0,
@@ -22964,6 +22968,7 @@ function createTaskRunner({ log = () => {
       id: task.id,
       kind: task.kind,
       title: task.title,
+      root: task.root,
       status: task.status,
       exitCode: task.exitCode,
       error: task.error,
@@ -22973,6 +22978,26 @@ function createTaskRunner({ log = () => {
       nextOffset: task.lineSeq,
       truncated: gap
     };
+  };
+  const latest = (root) => {
+    const wanted = projectRoot(root);
+    if (!wanted) return null;
+    let found = null;
+    for (const task of tasks.values()) {
+      if (task.root !== wanted) continue;
+      if (!found) {
+        found = task;
+        continue;
+      }
+      const running = task.status === "running";
+      const foundRunning = found.status === "running";
+      if (running !== foundRunning) {
+        if (running) found = task;
+        continue;
+      }
+      if (task.startedAt > found.startedAt) found = task;
+    }
+    return found ? get(found.id, 0) : null;
   };
   const cancel = (id) => {
     const task = tasks.get(String(id || ""));
@@ -23013,7 +23038,7 @@ function createTaskRunner({ log = () => {
       }
     }
   };
-  return { start: start2, startCustom, get, cancel, dispose, tailText: tailText3 };
+  return { start: start2, startCustom, get, latest, cancel, dispose, tailText: tailText3 };
 }
 
 // src/background/server.js
@@ -23664,6 +23689,11 @@ var MAX_RUN_EXTRA_ARGS = 32;
 var requireServerId = (value) => {
   const text = typeof value === "string" ? value.trim() : "";
   return SSH_ID_PATTERN.test(text) ? text : "";
+};
+var optionalProjectRoot = (value) => {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text || !ABSOLUTE_PATH.test(text) || text.includes("\0")) return "";
+  return text;
 };
 var splitRunOptions = (text) => {
   const source = String(text || "");
@@ -24333,10 +24363,12 @@ var handleRequest = async ({ docker, settings, tasks, ssh, logStreams, version, 
       throw new DockerError("INVALID_PARAM", "请先在运行配置里选择一台远程服务器：本插件只通过 SSH 操作远程 Docker");
     }
     const preBuild = requirePreBuild(body.preBuild, context);
+    const projectRoot2 = optionalProjectRoot(body.root);
     const remote = requireRemoteDocker(await ensureRemoteSession({ settings, ssh, id: uploadId }));
     const { id } = tasks.startCustom({
       kind: "build",
       title: tag,
+      root: projectRoot2,
       run: async ({ push, setCancelHandler }) => {
         const control = { cancelled: false, abort: () => {
         } };
@@ -24394,6 +24426,7 @@ var handleRequest = async ({ docker, settings, tasks, ssh, logStreams, version, 
     const buildArgs = requireBuildArgs(body.buildArgs);
     const flags = buildFlags(body, platform, buildArgs);
     const preBuild = requirePreBuild(body.preBuild, context);
+    const projectRoot2 = optionalProjectRoot(body.root);
     const config = normalizeRunConfig(body.config || {});
     const invalid = validateRunConfig(config);
     if (invalid) throw new DockerError("INVALID_PARAM", invalid);
@@ -24407,6 +24440,7 @@ var handleRequest = async ({ docker, settings, tasks, ssh, logStreams, version, 
     const { id } = tasks.startCustom({
       kind: "build-run",
       title: config.containerName || tag,
+      root: projectRoot2,
       run: async ({ push, setCancelHandler }) => {
         const control = { cancelled: false, abort: () => {
         } };
@@ -24474,10 +24508,12 @@ var handleRequest = async ({ docker, settings, tasks, ssh, logStreams, version, 
     const { args, error } = buildRunArgs(config, image);
     if (!args) throw new DockerError("INVALID_PARAM", error);
     const title = config.containerName || image;
+    const projectRoot2 = optionalProjectRoot(body.root);
     const session = requireRemoteDocker(await ensureRemoteSession({ settings, ssh, id: config.serverId }));
     const { id } = tasks.startCustom({
       kind: "run",
       title,
+      root: projectRoot2,
       run: async ({ push, setCancelHandler }) => {
         const sessionId = session?.id || config.serverId;
         await replaceNamedContainer({ docker, ssh, remote: true, sessionId, name: config.containerName, push });
@@ -24523,10 +24559,14 @@ var handleRequest = async ({ docker, settings, tasks, ssh, logStreams, version, 
     const { id } = tasks.start({
       kind: `compose-${action}`,
       title: `${basename2(file)} ${action}`,
+      root: optionalProjectRoot(body.root),
       args,
       cwd: dirname2(file)
     });
     return { status: 200, payload: { taskId: id, file, action, mode: "local" } };
+  }
+  if (pathname === ROUTES.taskLatest && method === "GET") {
+    return { status: 200, payload: tasks.latest(optionalProjectRoot(query.get("root"))) };
   }
   if (pathname === ROUTES.task && method === "GET") {
     const offset = Number(query.get("offset") || 0);

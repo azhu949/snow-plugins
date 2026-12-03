@@ -198,6 +198,16 @@ const requireServerId = (value) => {
 };
 
 /**
+ * 可选的项目根：旧面板不会传这个字段，所以缺失或不是绝对路径时按「无归属」处理，
+ * 不打断构建；只有合法绝对路径才记进任务，供切换项目后找回日志。
+ */
+const optionalProjectRoot = (value) => {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text || !ABSOLUTE_PATH.test(text) || text.includes("\0")) return "";
+  return text;
+};
+
+/**
  * 把 IDEA 式的运行选项字符串拆成参数数组：支持单双引号与反斜杠转义。
  * 引号没闭合时返回 null，交给路由报 400。
  */
@@ -1058,6 +1068,7 @@ const handleRequest = async ({ docker, settings, tasks, ssh, logStreams, version
     }
     // 构建前置步骤：先打包再构建镜像，工作目录默认取构建上下文。
     const preBuild = requirePreBuild(body.preBuild, context);
+    const projectRoot = optionalProjectRoot(body.root);
 
     // 构建只在服务器上执行：没连接时会用已保存的密码自动连一次。
     const remote = requireRemoteDocker(await ensureRemoteSession({ settings, ssh, id: uploadId }));
@@ -1066,6 +1077,7 @@ const handleRequest = async ({ docker, settings, tasks, ssh, logStreams, version
     const { id } = tasks.startCustom({
       kind: "build",
       title: tag,
+      root: projectRoot,
       run: async ({ push, setCancelHandler }) => {
         const control = { cancelled: false, abort: () => {} };
         // 整条任务只注册一次：任何阶段点取消都真正生效，也不会命中已经结束的子进程。
@@ -1131,6 +1143,7 @@ const handleRequest = async ({ docker, settings, tasks, ssh, logStreams, version
     const buildArgs = requireBuildArgs(body.buildArgs);
     const flags = buildFlags(body, platform, buildArgs);
     const preBuild = requirePreBuild(body.preBuild, context);
+    const projectRoot = optionalProjectRoot(body.root);
 
     const config = normalizeRunConfig(body.config || {});
     const invalid = validateRunConfig(config);
@@ -1149,6 +1162,7 @@ const handleRequest = async ({ docker, settings, tasks, ssh, logStreams, version
     const { id } = tasks.startCustom({
       kind: "build-run",
       title: config.containerName || tag,
+      root: projectRoot,
       run: async ({ push, setCancelHandler }) => {
         const control = { cancelled: false, abort: () => {} };
         // 整条任务只注册一次：前置构建、上传、build、run 任一阶段取消都能真正生效。
@@ -1222,11 +1236,13 @@ const handleRequest = async ({ docker, settings, tasks, ssh, logStreams, version
     if (!args) throw new DockerError("INVALID_PARAM", error);
 
     const title = config.containerName || image;
+    const projectRoot = optionalProjectRoot(body.root);
     // 只支持远程：没连接时会用已保存的密码自动连一次。
     const session = requireRemoteDocker(await ensureRemoteSession({ settings, ssh, id: config.serverId }));
     const { id } = tasks.startCustom({
       kind: "run",
       title,
+      root: projectRoot,
       run: async ({ push, setCancelHandler }) => {
         const sessionId = session?.id || config.serverId;
         await replaceNamedContainer({ docker, ssh, remote: true, sessionId, name: config.containerName, push });
@@ -1279,10 +1295,16 @@ const handleRequest = async ({ docker, settings, tasks, ssh, logStreams, version
     const { id } = tasks.start({
       kind: `compose-${action}`,
       title: `${basename(file)} ${action}`,
+      root: optionalProjectRoot(body.root),
       args,
       cwd: dirname(file),
     });
     return { status: 200, payload: { taskId: id, file, action, mode: "local" } };
+  }
+
+  if (pathname === ROUTES.taskLatest && method === "GET") {
+    // 切换项目后按项目根找回最近一条任务；这个项目没跑过任务时返回 null，不算错误。
+    return { status: 200, payload: tasks.latest(optionalProjectRoot(query.get("root"))) };
   }
 
   if (pathname === ROUTES.task && method === "GET") {

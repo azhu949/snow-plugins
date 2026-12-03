@@ -342,6 +342,8 @@ var zh_CN_default = {
   "project.preBuildCwdInvalid": "工作目录必须是绝对路径",
   "project.configContextFolder": "上下文文件夹",
   "project.configTag": "镜像标记",
+  "project.configTagGenerate": "生成",
+  "project.configTagGenerateHint": "按容器名称加当前时间生成，例如 qpxy-web:202612031428",
   "project.configContextHint": "留空则用 Dockerfile 所在目录",
   "project.configPlatform": "目标平台",
   "project.configBuildArgs": "构建参数",
@@ -771,6 +773,8 @@ var zh_TW_default = {
   "project.preBuildCwdInvalid": "工作目錄必須是絕對路徑",
   "project.configContextFolder": "上下文資料夾",
   "project.configTag": "映像標記",
+  "project.configTagGenerate": "產生",
+  "project.configTagGenerateHint": "依容器名稱加目前時間產生，例如 qpxy-web:202612031428",
   "project.configContextHint": "留空則用 Dockerfile 所在目錄",
   "project.configPlatform": "目標平台",
   "project.configBuildArgs": "建置參數",
@@ -1201,6 +1205,8 @@ var en_default = {
   "project.preBuildCwdInvalid": "Working directory must be an absolute path",
   "project.configContextFolder": "Context folder",
   "project.configTag": "Image tag",
+  "project.configTagGenerate": "Generate",
+  "project.configTagGenerateHint": "Generate from the container name plus the current time, e.g. qpxy-web:202612031428",
   "project.configContextHint": "Empty uses the Dockerfile folder",
   "project.configPlatform": "Target platform",
   "project.configBuildArgs": "Build arguments",
@@ -1406,6 +1412,7 @@ var ROUTES = {
   composeServices: "/compose/services",
   composeAction: "/compose/action",
   task: "/task",
+  taskLatest: "/task/latest",
   taskCancel: "/task/cancel",
   sshStatus: "/ssh/status",
   sshConnect: "/ssh/connect",
@@ -1612,8 +1619,10 @@ function createRpc(api, { log = () => {
     readProjectConfig: (dockerfile) => request(ROUTES.projectConfigRead, { query: { dockerfile }, timeoutMs: 15e3 }),
     removeProjectConfig: (dockerfile) => request(ROUTES.projectConfig, { method: "POST", body: { dockerfile, remove: true }, timeoutMs: 15e3 }),
     composeServices: (file) => request(ROUTES.composeServices, { query: { file }, timeoutMs: 3e4 }),
-    composeAction: (file, action) => request(ROUTES.composeAction, { method: "POST", body: { file, action }, timeoutMs: 2e4 }),
+    composeAction: (file, action, root = "") => request(ROUTES.composeAction, { method: "POST", body: { file, action, root }, timeoutMs: 2e4 }),
     task: (id, offset) => request(ROUTES.task, { query: { id, offset }, timeoutMs: 2e4 }),
+    // 切换项目后按项目根找回最近一条任务：后台没有时返回 null。
+    taskLatest: (root) => request(ROUTES.taskLatest, { query: { root }, timeoutMs: 2e4 }),
     cancelTask: (id) => request(ROUTES.taskCancel, { method: "POST", body: { id }, timeoutMs: 1e4 }),
     sshStatus: () => request(ROUTES.sshStatus, { timeoutMs: 15e3 }),
     sshSave: (payload) => request(ROUTES.sshSave, { method: "POST", body: payload, timeoutMs: 15e3 }),
@@ -2802,12 +2811,15 @@ var isPortText = (text) => {
   const value = Number(text);
   return value > 0 && value <= 65535;
 };
+var sanitizeRepoName = (value, fallback = "app") => {
+  const slug = String(value || "").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-.]+|[-.]+$/g, "");
+  return slug || fallback;
+};
 var suggestTag = (projectName, file) => {
   const raw = String(projectName || "").trim() || baseName(projectName);
-  let slug = raw.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-.]+|[-.]+$/g, "");
+  let slug = sanitizeRepoName(raw, "");
   if (!slug) {
-    const fallback = baseName(file?.name || file?.path || "").toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
-    slug = fallback || "app";
+    slug = sanitizeRepoName(baseName(file?.name || file?.path || ""), "app");
   }
   if (file && file.depth > 0) {
     const dir = String(file.relative || "").split("/").slice(-2, -1)[0];
@@ -3036,6 +3048,10 @@ var draftToConfig = (draft) => {
 
 // src/panel/configdialog.jsx
 var CONFIRM_MS = 4e3;
+var tagTimestamp = (date = /* @__PURE__ */ new Date()) => {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}${pad(date.getHours())}${pad(date.getMinutes())}`;
+};
 var FOCUSABLE_SELECTOR = "button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])";
 function trapTabKey(event, container) {
   if (!container) return false;
@@ -4355,7 +4371,7 @@ function ConfigDialog({
         draft.context,
         () => openTextEditor("context", t("project.configContextFolder"), t("project.configContextHint")),
         locked
-      ), /* @__PURE__ */ h("label", { className: "dk-field", "data-invalid": tagMissing ? "1" : "0", "data-hint": tagMissing ? "1" : "0" }, /* @__PURE__ */ h("span", { className: "dk-meta" }, t("project.configTag")), /* @__PURE__ */ h(
+      ), /* @__PURE__ */ h("label", { className: "dk-field", "data-invalid": tagMissing ? "1" : "0", "data-hint": tagMissing ? "1" : "0" }, /* @__PURE__ */ h("span", { className: "dk-meta" }, t("project.configTag")), /* @__PURE__ */ h("span", { className: "dk-value" }, /* @__PURE__ */ h(
         "input",
         {
           className: "dk-input",
@@ -4367,7 +4383,17 @@ function ConfigDialog({
           disabled: locked,
           onChange: (event) => patch({ tag: event.target.value })
         }
-      ), tagMissing ? /* @__PURE__ */ h("span", { className: "dk-field-hint dk-inline-error" }, t("project.needTagInline")) : null), has("platform") ? valueRow(
+      ), /* @__PURE__ */ h(
+        Btn,
+        {
+          size: "sm",
+          variant: "ghost",
+          disabled: locked || !containerNameValue || containerNameInvalid,
+          title: t("project.configTagGenerateHint"),
+          onClick: () => patch({ tag: `${sanitizeRepoName(containerNameValue)}:${tagTimestamp()}` })
+        },
+        t("project.configTagGenerate")
+      )), tagMissing ? /* @__PURE__ */ h("span", { className: "dk-field-hint dk-inline-error" }, t("project.needTagInline")) : null), has("platform") ? valueRow(
         t("project.option.platform"),
         draft.platform,
         () => openTextEditor("platform", t("project.option.platform"), "linux/amd64"),
@@ -4904,6 +4930,7 @@ function OverviewView({ t, rpc, notify, system, loading, error, onRetry, targetK
 // src/panel/project.jsx
 var MAX_LOG_LINES3 = 800;
 var SSH_REFRESH_MS = 15e3;
+var TASK_CACHE_LIMIT = 8;
 var CONFIRM_MS2 = 4e3;
 var stateTone = (state) => {
   const text = String(state || "").toLowerCase();
@@ -4924,6 +4951,8 @@ function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
   const [busy, setBusy] = React.useState("");
   const [confirmDown, setConfirmDown] = React.useState("");
   const taskCursor = React.useRef({ id: "", offset: 0 });
+  const taskCacheRef = React.useRef(/* @__PURE__ */ new Map());
+  const dismissedTasksRef = React.useRef(/* @__PURE__ */ new Set());
   const root = project?.path || "";
   const remote = project?.kind === "ssh";
   const canScan = Boolean(root) && !remote;
@@ -4952,11 +4981,59 @@ function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
   React.useEffect(() => {
     setDialog({ open: false, path: "" });
     setCompose({});
-    setTask(null);
     setConfirmDown("");
     taskCursor.current = { id: "", offset: 0 };
+    const cached = taskCacheRef.current.get(root) || null;
+    const cachedId = cached?.task?.id || "";
+    setTask(cached?.task || null);
+    if (cached?.task) taskCursor.current = { id: cached.task.id, offset: cached.offset || 0 };
+    if (!root) {
+      void rescan();
+      return void 0;
+    }
+    let alive = true;
+    void (async () => {
+      try {
+        const latest = await rpc.taskLatest(root);
+        if (!alive || !latest?.id || dismissedTasksRef.current.has(latest.id)) return;
+        const cursorFree = !taskCursor.current.id || taskCursor.current.id === cachedId || taskCursor.current.id === latest.id;
+        if (cursorFree) taskCursor.current = { id: latest.id, offset: Number(latest.nextOffset) || 0 };
+        setTask((prev) => {
+          if (prev && prev.id !== cachedId && prev.id !== latest.id) return prev;
+          return {
+            id: latest.id,
+            kind: latest.kind,
+            title: latest.title,
+            root,
+            status: latest.status,
+            lines: Array.isArray(latest.lines) ? latest.lines.slice(-MAX_LOG_LINES3) : [],
+            error: latest.error || "",
+            exitCode: latest.exitCode ?? null,
+            truncated: latest.truncated === true
+          };
+        });
+      } catch {
+      }
+    })();
     void rescan();
-  }, [root, rescan]);
+    return () => {
+      alive = false;
+    };
+  }, [root, rescan, rpc]);
+  React.useEffect(() => {
+    if (!task) return;
+    const key = task.root || root;
+    if (!key) return;
+    const cursor = taskCursor.current;
+    const prevEntry = taskCacheRef.current.get(key);
+    const offset = cursor.id === task.id ? cursor.offset : prevEntry?.task?.id === task.id ? prevEntry.offset || 0 : 0;
+    taskCacheRef.current.set(key, { task, offset });
+    while (taskCacheRef.current.size > TASK_CACHE_LIMIT) {
+      const oldest = taskCacheRef.current.keys().next().value;
+      if (oldest === key) break;
+      taskCacheRef.current.delete(oldest);
+    }
+  }, [root, task]);
   React.useEffect(() => {
     if (!confirmDown) return void 0;
     const timer = setTimeout(() => setConfirmDown(""), CONFIRM_MS2);
@@ -5004,19 +5081,23 @@ function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
       if (!compose[file.path]) void loadCompose(file.path);
     }
   }, [scan.data, compose, loadCompose]);
-  const acceptTask = React.useCallback((payload, kind, title) => {
-    taskCursor.current = { id: payload.taskId, offset: 0 };
-    setTask({
-      id: payload.taskId,
-      kind,
-      title,
-      status: "running",
-      lines: [],
-      error: "",
-      exitCode: null,
-      truncated: false
-    });
-  }, []);
+  const acceptTask = React.useCallback(
+    (payload, kind, title) => {
+      taskCursor.current = { id: payload.taskId, offset: 0 };
+      setTask({
+        id: payload.taskId,
+        kind,
+        title,
+        root,
+        status: "running",
+        lines: [],
+        error: "",
+        exitCode: null,
+        truncated: false
+      });
+    },
+    [root]
+  );
   React.useEffect(() => {
     if (!task?.id || task.status !== "running") return void 0;
     let cancelled = false;
@@ -5060,6 +5141,7 @@ function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
     const saved = config || (await loadProjectConfig(file.path))?.config || {};
     const tag = String(saved.tag || "").trim() || suggestTag(projectName, file);
     const payload = await rpc.buildAndRun({
+      root,
       dockerfile: file.path,
       tag,
       context: saved.context || "",
@@ -5135,7 +5217,7 @@ function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
     }
     setBusy(`${file}:${action}`);
     try {
-      const payload = await rpc.composeAction(file, action);
+      const payload = await rpc.composeAction(file, action, root);
       acceptTask(payload, `compose-${action}`, `${baseName(file)} ${action}`);
       notify("info", t("project.composeStarted", { action }));
     } catch (error) {
@@ -5161,7 +5243,13 @@ function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
         void rpc.cancelTask(task.id).catch(() => {
         });
       },
-      onClear: () => setTask(null)
+      onClear: () => {
+        if (task) {
+          dismissedTasksRef.current.add(task.id);
+          taskCacheRef.current.delete(task.root || root);
+        }
+        setTask(null);
+      }
     }
   )), /* @__PURE__ */ h("div", { className: "dk-list", style: { paddingBottom: "8px" } }, dockerfiles.length ? /* @__PURE__ */ h("div", { className: "dk-card" }, /* @__PURE__ */ h("div", { className: "dk-card-title" }, /* @__PURE__ */ h("span", null, t("project.dockerfiles")), /* @__PURE__ */ h("span", { className: "dk-pill" }, dockerfiles.length)), dockerfiles.map((file) => {
     const config = runConfigSummaries[file.path] || null;

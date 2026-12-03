@@ -10,6 +10,8 @@ import { baseName, suggestTag, toPosix } from "./runconfig.js";
 
 const MAX_LOG_LINES = 800;
 const SSH_REFRESH_MS = 15000;
+/** 切换项目后保留任务快照的项目数上限：每个快照最多 800 行日志。 */
+const TASK_CACHE_LIMIT = 8;
 /** 危险操作的二次点击确认窗口，与容器 / 镜像 / 服务器删除保持一致。 */
 const CONFIRM_MS = 4000;
 
@@ -34,6 +36,10 @@ export function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
   /** compose down 的二次点击确认键（`${file.path}:down`），与 busy 键同构。 */
   const [confirmDown, setConfirmDown] = React.useState("");
   const taskCursor = React.useRef({ id: "", offset: 0 });
+  /** 每个项目最近一次任务快照：切走再切回来时先按它恢复，避免日志框闪空。 */
+  const taskCacheRef = React.useRef(new Map());
+  /** 用户主动清掉的日志框：同一次面板会话里不再从后台恢复。 */
+  const dismissedTasksRef = React.useRef(new Set());
 
   const root = project?.path || "";
   const remote = project?.kind === "ssh";
@@ -67,14 +73,85 @@ export function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
     }
   }, [rpc]);
 
+  // 切换项目时重置弹窗与 compose 状态，但任务日志框要按项目恢复：
+  // 先贴上面板内的快照（不闪空），再向后台按项目根确认最近一条任务。
   React.useEffect(() => {
     setDialog({ open: false, path: "" });
     setCompose({});
-    setTask(null);
     setConfirmDown("");
     taskCursor.current = { id: "", offset: 0 };
+
+    const cached = taskCacheRef.current.get(root) || null;
+    // 快照 id 在发起恢复请求前固定：回包到达前用户可能已点了新构建，
+    // 那时 cursor 与 taskCacheRef 都可能已属于新任务，不能再拿它们判断快照身份。
+    const cachedId = cached?.task?.id || "";
+    setTask(cached?.task || null);
+    if (cached?.task) taskCursor.current = { id: cached.task.id, offset: cached.offset || 0 };
+    if (!root) {
+      void rescan();
+      return undefined;
+    }
+
+    let alive = true;
+    void (async () => {
+      try {
+        const latest = await rpc.taskLatest(root);
+        if (!alive || !latest?.id || dismissedTasksRef.current.has(latest.id)) return;
+        // 恢复回包可能晚于用户点击新的构建：此时游标已属于新任务，不能再改回旧任务的 offset，
+        // 否则后续轮询会从旧偏移读取新任务，跳过开头的若干行日志。
+        // 游标仍指向缓存快照时不算“新任务”，允许切换；指向用户新起的第三个任务时保持不动。
+        const cursorFree =
+          !taskCursor.current.id ||
+          taskCursor.current.id === cachedId ||
+          taskCursor.current.id === latest.id;
+        if (cursorFree) taskCursor.current = { id: latest.id, offset: Number(latest.nextOffset) || 0 };
+        setTask((prev) => {
+          // 缓存快照与空态都让位给后台 latest；恢复请求返回前用户可能已经点了新的构建，
+          // 只有既不是快照也不是 latest 的当前任务才保留，旧任务不能顶掉它。
+          if (prev && prev.id !== cachedId && prev.id !== latest.id) return prev;
+          return {
+            id: latest.id,
+            kind: latest.kind,
+            title: latest.title,
+            root,
+            status: latest.status,
+            lines: Array.isArray(latest.lines) ? latest.lines.slice(-MAX_LOG_LINES) : [],
+            error: latest.error || "",
+            exitCode: latest.exitCode ?? null,
+            truncated: latest.truncated === true,
+          };
+        });
+      } catch {
+        // 后台未就绪或这条任务已被淘汰：保留上面贴上的快照。
+      }
+    })();
     void rescan();
-  }, [root, rescan]);
+    return () => {
+      alive = false;
+    };
+  }, [root, rescan, rpc]);
+
+  // 任务输出变化时更新所属项目的快照：切走时保留，切回来直接可见。
+  React.useEffect(() => {
+    if (!task) return;
+    const key = task.root || root;
+    if (!key) return;
+    // 切换项目的那一次提交里，前面重置游标的 effect 已经把 taskCursor 换成了新项目的游标，
+    // 而本轮 task 仍是上一个项目的任务：此时 cursor.offset 不属于 task.id，
+    // 直接写入会让旧项目的快照带上新项目的偏移，切回后轮询会重复或漏掉日志行。
+    // 只有游标仍指向这条任务时才取它的 offset，否则沿用该键上同一条任务的旧偏移。
+    const cursor = taskCursor.current;
+    const prevEntry = taskCacheRef.current.get(key);
+    const offset =
+      cursor.id === task.id ? cursor.offset : prevEntry?.task?.id === task.id ? prevEntry.offset || 0 : 0;
+    taskCacheRef.current.set(key, { task, offset });
+    // 只保留最近几个项目：每个快照最多 800 行，长时间切换也不该无限增长。
+    while (taskCacheRef.current.size > TASK_CACHE_LIMIT) {
+      const oldest = taskCacheRef.current.keys().next().value;
+      if (oldest === key) break;
+      taskCacheRef.current.delete(oldest);
+    }
+  }, [root, task]);
 
   // 确认态超时自动回落，避免按钮长时间停在「确认移除」。
   React.useEffect(() => {
@@ -130,19 +207,23 @@ export function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
     }
   }, [scan.data, compose, loadCompose]);
 
-  const acceptTask = React.useCallback((payload, kind, title) => {
-    taskCursor.current = { id: payload.taskId, offset: 0 };
-    setTask({
-      id: payload.taskId,
-      kind,
-      title,
-      status: "running",
-      lines: [],
-      error: "",
-      exitCode: null,
-      truncated: false,
-    });
-  }, []);
+  const acceptTask = React.useCallback(
+    (payload, kind, title) => {
+      taskCursor.current = { id: payload.taskId, offset: 0 };
+      setTask({
+        id: payload.taskId,
+        kind,
+        title,
+        root,
+        status: "running",
+        lines: [],
+        error: "",
+        exitCode: null,
+        truncated: false,
+      });
+    },
+    [root]
+  );
 
   // 任务轮询：每秒拉一次增量行，结束后自动停。
   React.useEffect(() => {
@@ -194,6 +275,7 @@ export function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
     const saved = config || (await loadProjectConfig(file.path))?.config || {};
     const tag = String(saved.tag || "").trim() || suggestTag(projectName, file);
     const payload = await rpc.buildAndRun({
+      root,
       dockerfile: file.path,
       tag,
       context: saved.context || "",
@@ -283,7 +365,7 @@ export function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
     }
     setBusy(`${file}:${action}`);
     try {
-      const payload = await rpc.composeAction(file, action);
+      const payload = await rpc.composeAction(file, action, root);
       acceptTask(payload, `compose-${action}`, `${baseName(file)} ${action}`);
       notify("info", t("project.composeStarted", { action }));
     } catch (error) {
@@ -334,7 +416,14 @@ export function ProjectView({ t, rpc, notify, project, onOpenFile, active }) {
           onCancel={() => {
             void rpc.cancelTask(task.id).catch(() => {});
           }}
-          onClear={() => setTask(null)}
+          onClear={() => {
+            if (task) {
+              // 清掉的项目快照不再恢复：否则切走再切回来会把这个日志框重新贴出来。
+              dismissedTasksRef.current.add(task.id);
+              taskCacheRef.current.delete(task.root || root);
+            }
+            setTask(null);
+          }}
         />
       </div>
 

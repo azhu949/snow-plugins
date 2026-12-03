@@ -231,9 +231,11 @@ export function createRpc(api, { log = () => {} } = {}) {
     removeProjectConfig: (dockerfile) =>
       request(ROUTES.projectConfig, { method: "POST", body: { dockerfile, remove: true }, timeoutMs: 15000 }),
     composeServices: (file) => request(ROUTES.composeServices, { query: { file }, timeoutMs: 30000 }),
-    composeAction: (file, action) =>
-      request(ROUTES.composeAction, { method: "POST", body: { file, action }, timeoutMs: 20000 }),
+    composeAction: (file, action, root = "") =>
+      request(ROUTES.composeAction, { method: "POST", body: { file, action, root }, timeoutMs: 20000 }),
     task: (id, offset) => request(ROUTES.task, { query: { id, offset }, timeoutMs: 20000 }),
+    // 切换项目后按项目根找回最近一条任务：后台没有时返回 null。
+    taskLatest: (root) => request(ROUTES.taskLatest, { query: { root }, timeoutMs: 20000 }),
     cancelTask: (id) => request(ROUTES.taskCancel, { method: "POST", body: { id }, timeoutMs: 10000 }),
     sshStatus: () => request(ROUTES.sshStatus, { timeoutMs: 15000 }),
     sshSave: (payload) => request(ROUTES.sshSave, { method: "POST", body: payload, timeoutMs: 15000 }),

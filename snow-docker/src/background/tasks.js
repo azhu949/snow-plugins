@@ -11,6 +11,9 @@ const MAX_LINE_CHARS = 1000;
 
 const tailText = (text, max) => (text.length > max ? text.slice(-max) : text);
 
+/** 任务所属项目根：面板切换项目后按它把消息框找回来；非项目任务留空。 */
+const projectRoot = (value) => (typeof value === "string" ? value.trim() : "");
+
 /** 会把值带进命令行的参数：日志里只保留键名，避免环境变量与构建参数里的密钥落进任务日志。 */
 const SECRET_VALUE_FLAGS = new Set(["-e", "--env", "--build-arg"]);
 
@@ -80,12 +83,13 @@ export function createTaskRunner({ log = () => {}, getBin, getEnv } = {}) {
 
   const nextId = () => `t${Date.now().toString(36)}-${(seq++).toString(36)}`;
 
-  const start = ({ kind, title, args, cwd }) => {
+  const start = ({ kind, title, args, cwd, root }) => {
     const id = nextId();
     const task = {
       id,
       kind,
       title: String(title || kind),
+      root: projectRoot(root),
       status: "running",
       lines: [],
       lineSeq: 0,
@@ -171,12 +175,13 @@ export function createTaskRunner({ log = () => {}, getBin, getEnv } = {}) {
    * 自定义任务：不发子进程，由 run(controller) 自己往里推行。
    * controller = { push(line), setCancelHandler(fn) }；run 返回 { code } 或 { cancelled: true }。
    */
-  const startCustom = ({ kind, title, run }) => {
+  const startCustom = ({ kind, title, run, root }) => {
     const id = nextId();
     const task = {
       id,
       kind,
       title: String(title || kind),
+      root: projectRoot(root),
       status: "running",
       lines: [],
       lineSeq: 0,
@@ -258,6 +263,7 @@ export function createTaskRunner({ log = () => {}, getBin, getEnv } = {}) {
       id: task.id,
       kind: task.kind,
       title: task.title,
+      root: task.root,
       status: task.status,
       exitCode: task.exitCode,
       error: task.error,
@@ -267,6 +273,31 @@ export function createTaskRunner({ log = () => {}, getBin, getEnv } = {}) {
       nextOffset: task.lineSeq,
       truncated: gap,
     };
+  };
+
+  /**
+   * 某个项目最近的一条任务：面板切换项目或重新打开后，用它把构建日志框恢复出来。
+   * 运行中的任务优先，避免刚启动的任务被一条更晚创建但立刻结束的任务顶掉。
+   */
+  const latest = (root) => {
+    const wanted = projectRoot(root);
+    if (!wanted) return null;
+    let found = null;
+    for (const task of tasks.values()) {
+      if (task.root !== wanted) continue;
+      if (!found) {
+        found = task;
+        continue;
+      }
+      const running = task.status === "running";
+      const foundRunning = found.status === "running";
+      if (running !== foundRunning) {
+        if (running) found = task;
+        continue;
+      }
+      if (task.startedAt > found.startedAt) found = task;
+    }
+    return found ? get(found.id, 0) : null;
   };
 
   const cancel = (id) => {
@@ -316,5 +347,5 @@ export function createTaskRunner({ log = () => {}, getBin, getEnv } = {}) {
     }
   };
 
-  return { start, startCustom, get, cancel, dispose, tailText };
+  return { start, startCustom, get, latest, cancel, dispose, tailText };
 }

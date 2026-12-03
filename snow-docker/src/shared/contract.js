@@ -102,6 +102,7 @@ export const ROUTES = {
   composeServices: "/compose/services",
   composeAction: "/compose/action",
   task: "/task",
+  taskLatest: "/task/latest",
   taskCancel: "/task/cancel",
   sshStatus: "/ssh/status",
   sshConnect: "/ssh/connect",

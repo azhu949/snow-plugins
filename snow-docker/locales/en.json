@@ -304,6 +304,8 @@
   "project.preBuildCwdInvalid": "Working directory must be an absolute path",
   "project.configContextFolder": "Context folder",
   "project.configTag": "Image tag",
+  "project.configTagGenerate": "Generate",
+  "project.configTagGenerateHint": "Generate from the container name plus the current time, e.g. qpxy-web:202612031428",
   "project.configContextHint": "Empty uses the Dockerfile folder",
   "project.configPlatform": "Target platform",
   "project.configBuildArgs": "Build arguments",

@@ -26,10 +26,17 @@ import {
   emptyDraft,
   emptyPreBuild,
   isAbsolutePath,
+  sanitizeRepoName,
   toPosix,
 } from "./runconfig.js";
 
 const CONFIRM_MS = 4000;
+
+/** 镜像标记的时间后缀：yyyyMMddHHmm，例如 202612031428。 */
+const tagTimestamp = (date = new Date()) => {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}${pad(date.getHours())}${pad(date.getMinutes())}`;
+};
 
 /** 可聚焦元素口径：主弹窗与二级弹窗共用，避免两处选择器漂移。 */
 const FOCUSABLE_SELECTOR =
@@ -1859,16 +1866,28 @@ export function ConfigDialog({
 
                   <label className="dk-field" data-invalid={tagMissing ? "1" : "0"} data-hint={tagMissing ? "1" : "0"}>
                     <span className="dk-meta">{t("project.configTag")}</span>
-                    <input
-                      className="dk-input"
-                      value={draft.tag}
-                      placeholder="app:latest"
-                      aria-label={t("project.configTag")}
-                      aria-invalid={tagMissing ? "true" : undefined}
-                      spellCheck={false}
-                      disabled={locked}
-                      onChange={(event) => patch({ tag: event.target.value })}
-                    />
+                    <span className="dk-value">
+                      <input
+                        className="dk-input"
+                        value={draft.tag}
+                        placeholder="app:latest"
+                        aria-label={t("project.configTag")}
+                        aria-invalid={tagMissing ? "true" : undefined}
+                        spellCheck={false}
+                        disabled={locked}
+                        onChange={(event) => patch({ tag: event.target.value })}
+                      />
+                      {/* 按容器名称 + 当前时间生成，例如 qpxy-web:202612031428；仓库名按 Docker 规则净化（小写、去首尾分隔符） */}
+                      <Btn
+                        size="sm"
+                        variant="ghost"
+                        disabled={locked || !containerNameValue || containerNameInvalid}
+                        title={t("project.configTagGenerateHint")}
+                        onClick={() => patch({ tag: `${sanitizeRepoName(containerNameValue)}:${tagTimestamp()}` })}
+                      >
+                        {t("project.configTagGenerate")}
+                      </Btn>
+                    </span>
                     {/* [UX优化]: 清空必填项时立刻在字段下方说清楚，不等提交后统一报错。 */}
                     {tagMissing ? (
                       <span className="dk-field-hint dk-inline-error">{t("project.needTagInline")}</span>

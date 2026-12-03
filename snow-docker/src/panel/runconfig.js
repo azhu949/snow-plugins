@@ -69,16 +69,22 @@ const isPortText = (text) => {
   return value > 0 && value <= 65535;
 };
 
-/** 由项目名推一个合法镜像标记：小写、只留字母数字与点横线下划线。 */
-export const suggestTag = (projectName, file) => {
-  const raw = String(projectName || "").trim() || baseName(projectName);
-  let slug = raw
+/** 把任意文本收敛成合法的小写镜像仓库名：全小写、非法字符转 -、去掉首尾 . 与 -。 */
+export const sanitizeRepoName = (value, fallback = "app") => {
+  const slug = String(value || "")
+    .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^[-.]+|[-.]+$/g, "");
+  return slug || fallback;
+};
+
+/** 由项目名推一个合法镜像标记：小写、只留字母数字与点横线下划线。 */
+export const suggestTag = (projectName, file) => {
+  const raw = String(projectName || "").trim() || baseName(projectName);
+  let slug = sanitizeRepoName(raw, "");
   if (!slug) {
-    const fallback = baseName(file?.name || file?.path || "").toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
-    slug = fallback || "app";
+    slug = sanitizeRepoName(baseName(file?.name || file?.path || ""), "app");
   }
   if (file && file.depth > 0) {
     const dir = String(file.relative || "").split("/").slice(-2, -1)[0];

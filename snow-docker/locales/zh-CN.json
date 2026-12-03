@@ -304,6 +304,8 @@
   "project.preBuildCwdInvalid": "工作目录必须是绝对路径",
   "project.configContextFolder": "上下文文件夹",
   "project.configTag": "镜像标记",
+  "project.configTagGenerate": "生成",
+  "project.configTagGenerateHint": "按容器名称加当前时间生成，例如 qpxy-web:202612031428",
   "project.configContextHint": "留空则用 Dockerfile 所在目录",
   "project.configPlatform": "目标平台",
   "project.configBuildArgs": "构建参数",

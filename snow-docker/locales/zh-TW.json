@@ -303,6 +303,8 @@
   "project.preBuildCwdInvalid": "工作目錄必須是絕對路徑",
   "project.configContextFolder": "上下文資料夾",
   "project.configTag": "映像標記",
+  "project.configTagGenerate": "產生",
+  "project.configTagGenerateHint": "依容器名稱加目前時間產生，例如 qpxy-web:202612031428",
   "project.configContextHint": "留空則用 Dockerfile 所在目錄",
   "project.configPlatform": "目標平台",
   "project.configBuildArgs": "建置參數",
