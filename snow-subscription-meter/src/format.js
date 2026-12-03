@@ -21,6 +21,18 @@ export function formatPercent(ratio) {
   return `${percent.toFixed(digits).replace(/\.0+$/, "")}%`;
 }
 
+// 余量分区阈值：低于 50% 转橙，低于 20% 转红。
+const MID_REMAINING = 0.5;
+const LOW_REMAINING = 0.2;
+
+/** 余量比例 → 档位类名（is-high / is-mid / is-low）：顶栏钉子与浮层共用，配色保持一致。 */
+export function remainingTone(ratio) {
+  const value = Math.max(0, Math.min(1, toNumber(ratio)));
+  if (value < LOW_REMAINING) return "is-low";
+  if (value < MID_REMAINING) return "is-mid";
+  return "is-high";
+}
+
 const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
   minute: "2-digit",

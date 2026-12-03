@@ -6,13 +6,10 @@ import {
   formatSlashDateTime,
   formatSlashDateTimeShort,
   parseWindowKey,
+  remainingTone,
   toNumber,
 } from "../format.js";
 import { Icon } from "./icons.js";
-
-// 余量分区阈值：低于 50% 转橙，低于 20% 转红。
-const MID_REMAINING = 0.5;
-const LOW_REMAINING = 0.2;
 
 const SHORT_WINDOW_KEYS = {
   weekly: "window.short.weekly",
@@ -61,14 +58,13 @@ function windowNodes(t, windows) {
     if (index > 0) nodes.push(h("span", { class: "sq-top-meter-sep", key: `sep-${index}` }, "·"));
     const remaining = Math.max(0, Math.min(1, item.remainingPercent));
     // 余量分三档着色：充足绿、偏紧橙、告急红。
-    const tone =
-      remaining < LOW_REMAINING ? " is-low" : remaining < MID_REMAINING ? " is-mid" : " is-high";
+    const tone = remainingTone(remaining);
     nodes.push(
       h(
         "span",
         { class: "sq-top-meter-item", key: `${item.key}-${item.startTime}` },
         h("span", { class: "sq-top-meter-name" }, shortWindowLabel(t, item.key)),
-        h("span", { class: `sq-top-meter-value${tone}` }, formatPercent(remaining)),
+        h("span", { class: `sq-top-meter-value ${tone}` }, formatPercent(remaining)),
       ),
     );
   });
@@ -120,11 +116,14 @@ export default function TopMeter({ t, state, onRefresh, onHoverChange }) {
   const windows = usableWindows(active);
   const text = statusText(t, state, windows);
   const forecast = forecastText(t, windows);
+  // 刷新失败时保留旧百分比，用红点与悬停提示说明数据不是最新的。
+  const failed = Boolean(state.error) && !state.refreshing;
   const label = [
     t("meter.refresh"),
     windows
       .map((item) => `${shortWindowLabel(t, item.key)} ${formatPercent(item.remainingPercent)}`)
       .join(" · "),
+    failed ? t("pin.stale") : "",
     resetText(t, windows),
     forecast,
   ]
@@ -135,7 +134,7 @@ export default function TopMeter({ t, state, onRefresh, onHoverChange }) {
     "button",
     {
       type: "button",
-      class: `sq-top-meter${state.refreshing ? " is-refreshing" : ""}`,
+      class: `sq-top-meter${state.refreshing ? " is-refreshing" : ""}${failed ? " is-error" : ""}`,
       "aria-label": label,
       onClick: onRefresh,
       onMouseEnter: (event) => onHoverChange(true, event.currentTarget),
@@ -144,6 +143,9 @@ export default function TopMeter({ t, state, onRefresh, onHoverChange }) {
       onBlur: () => onHoverChange(false, null),
     },
     h(Icon, { name: "RefreshCw", size: 12, key: "icon" }),
+    failed && windows.length > 0
+      ? h("span", { class: "sq-top-meter-dot", "aria-hidden": "true", key: "dot" })
+      : null,
     text ? h("span", { class: "sq-top-meter-text", key: "text" }, text) : windowNodes(t, windows),
   );
 }
@@ -156,6 +158,8 @@ export function MeterTip({ t, state }) {
   const text = statusText(t, state, windows);
   const reset = resetText(t, windows);
   const forecast = forecastText(t, windows);
+  // 仍有旧快照时，刷新失败只在卡片末尾补一行说明，不挤掉余量与重置时间。
+  const failed = Boolean(state.error) && !state.refreshing;
 
   return h(
     "div",
@@ -165,5 +169,8 @@ export function MeterTip({ t, state }) {
       : h("div", { class: "sq-meter-tip-row", key: "row" }, windowNodes(t, windows)),
     reset ? h("div", { class: "sq-meter-tip-reset", key: "reset" }, reset) : null,
     forecast ? h("div", { class: "sq-meter-tip-forecast", key: "forecast" }, forecast) : null,
+    failed && windows.length > 0
+      ? h("div", { class: "sq-meter-tip-error", key: "error" }, t("pin.stale"))
+      : null,
   );
 }

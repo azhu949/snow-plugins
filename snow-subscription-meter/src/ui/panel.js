@@ -12,6 +12,7 @@ import {
   formatSlashDateTimeShort,
   fullNumber,
   quotaToAmount,
+  remainingTone,
   resolveCurrency,
   windowKeyLabel,
 } from "../format.js";
@@ -37,8 +38,13 @@ function errorMessage(t, error) {
   return error.message || t("error.shape");
 }
 
-function QuotaBar({ value }) {
-  const percent = Math.max(0, Math.min(100, value * 100));
+function QuotaBar({ value, mode }) {
+  const used = Math.max(0, Math.min(1, value));
+  // 条长口径跟随设置：默认显示已用，可切换为显示剩余。
+  const shown = mode === "remaining" ? 1 - used : used;
+  const percent = Math.max(0, Math.min(100, shown * 100));
+  // 颜色始终按剩余档位：充足绿、偏紧橙、告急红。
+  const tone = remainingTone(1 - used);
   return h(
     "div",
     {
@@ -48,7 +54,7 @@ function QuotaBar({ value }) {
       "aria-valuemax": "100",
       "aria-valuenow": String(Math.round(percent)),
     },
-    h("span", { class: "sq-bar-fill", style: { width: `${percent}%` } }),
+    h("span", { class: `sq-bar-fill ${tone}`, style: { width: `${percent}%` } }),
   );
 }
 
@@ -488,7 +494,7 @@ function MainView({ t, state, actions }) {
                   ? null
                   : h(
                       "span",
-                      { class: "sq-window-remaining" },
+                      { class: `sq-window-remaining ${remainingTone(item.remainingPercent)}` },
                       t("panel.remainingPercent", { percent: remaining }),
                     ),
               ),
@@ -506,7 +512,9 @@ function MainView({ t, state, actions }) {
                 : null,
               forecastNode,
               forecastMeta,
-              item.percentUsed === null ? null : h(QuotaBar, { value: item.percentUsed }),
+              item.percentUsed === null
+                ? null
+                : h(QuotaBar, { value: item.percentUsed, mode: state.settings.barMode }),
             );
           }),
     ),
@@ -819,6 +827,7 @@ function SettingsView({ t, state, actions }) {
   );
   const [autoRefresh, setAutoRefresh] = useState(state.settings.autoRefresh);
   const [alertLevel, setAlertLevel] = useState(state.settings.alertLevel);
+  const [barMode, setBarMode] = useState(state.settings.barMode);
   const [formError, setFormError] = useState("");
   const [saved, setSaved] = useState(false);
   const [relogin, setRelogin] = useState(false);
@@ -854,6 +863,7 @@ function SettingsView({ t, state, actions }) {
       refreshSec: nextRefresh,
       autoRefresh,
       alertLevel,
+      barMode,
     });
     // 表单状态与生效值对齐：下拉回显新间隔，自定义框按是否预设值填充或清空。
     setRefreshSec(nextRefresh);
@@ -940,6 +950,21 @@ function SettingsView({ t, state, actions }) {
         h("option", { value: "off" }, t("settings.alertOff")),
       ),
     ),
+    h(
+      "label",
+      { class: "sq-field" },
+      h("span", null, t("settings.barMode")),
+      h(
+        "select",
+        {
+          value: barMode,
+          onChange: (event) => setBarMode(event.currentTarget.value),
+        },
+        h("option", { value: "used" }, t("settings.barUsed")),
+        h("option", { value: "remaining" }, t("settings.barRemaining")),
+      ),
+    ),
+    h("p", { class: "sq-hint" }, t("settings.barHint")),
     h("p", { class: "sq-hint" }, t("settings.urgentHint")),
     h("p", { class: "sq-hint" }, state.hasToken ? t("settings.serverChangeHint") : t("settings.mock")),
     formError ? h("p", { class: "sq-inline-error" }, formError) : null,

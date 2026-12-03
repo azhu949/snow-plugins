@@ -189,6 +189,20 @@
   animation: sq-spin 1s linear infinite;
 }
 
+/* 刷新失败：图标与状态文案转红；仍有旧数据时再补一个红点。 */
+.sq-top-meter.is-error svg,
+.sq-top-meter.is-error .sq-top-meter-text {
+  color: var(--sq-red);
+}
+
+.sq-top-meter-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--sq-red);
+}
+
 .sq-top-meter-text {
   color: var(--sq-text-3);
   white-space: nowrap;
@@ -274,6 +288,12 @@
 
 .sq-meter-tip-forecast {
   color: var(--sq-amber);
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.sq-meter-tip-error {
+  color: var(--sq-red);
   font-weight: 600;
   word-break: break-word;
 }
@@ -500,6 +520,19 @@
   transition: width 0.3s ease;
 }
 
+/* 与剩余百分比同口径：剩余充足绿、偏紧橙、告急红。 */
+.sq-bar-fill.is-high {
+  background: var(--sq-green);
+}
+
+.sq-bar-fill.is-mid {
+  background: var(--sq-amber);
+}
+
+.sq-bar-fill.is-low {
+  background: var(--sq-red);
+}
+
 .sq-quota-foot {
   display: flex;
   justify-content: space-between;
@@ -569,6 +602,19 @@
   color: var(--sq-text-3);
   font-size: 11.5px;
   white-space: nowrap;
+}
+
+/* 与顶栏钉子同口径着色：充足绿、偏紧橙、告急红。 */
+.sq-window-remaining.is-high {
+  color: var(--sq-green);
+}
+
+.sq-window-remaining.is-mid {
+  color: var(--sq-amber);
+}
+
+.sq-window-remaining.is-low {
+  color: var(--sq-red);
 }
 
 .sq-window-reset {

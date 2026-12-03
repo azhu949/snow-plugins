@@ -305,8 +305,9 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
           : error instanceof SubscriptionError
             ? error
             : new SubscriptionError("network", error instanceof Error ? error.message : String(error));
-      // 被退出登录或新登录作废时，不再写回状态。
-      if (myEpoch === epoch) setState({ refreshing: false, error: normalizedError });
+      // 登录失败只反馈给登录表单（错误通过 throw 交给调用方展示），不写入 state.error：
+      // 该字段表示「刷新失败」，写进去会让顶栏与入口误报「刷新失败，显示上次数据」。
+      if (myEpoch === epoch) setState({ refreshing: false });
       throw normalizedError;
     } finally {
       connecting = false;

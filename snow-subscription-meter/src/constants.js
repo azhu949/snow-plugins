@@ -23,7 +23,12 @@ export const DEFAULT_SETTINGS = {
   autoRefresh: true,
   // 低余量提醒档位：normal = 20% / 10%，strict = 30% / 15%，off = 关闭。
   alertLevel: "normal",
+  // 配额进度条口径：used = 条长表示已用，remaining = 条长表示剩余。
+  barMode: "used",
 };
+
+// 进度条口径白名单：新增取值时同步补 locales 与设置页选项。
+export const BAR_MODES = ["used", "remaining"];
 
 // 提醒档位白名单与阈值（从宽松到严格）：数组第一个值用于入口提醒与顶部提示。
 export const ALERT_LEVELS = ["normal", "strict", "off"];

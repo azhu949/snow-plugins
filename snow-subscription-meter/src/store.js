@@ -1,7 +1,14 @@
 // GM_* 持久化：设置、access token 与最近一次成功快照。
 // 存储损坏时把原始值备份到 `<key>:corrupt` 并回退默认值，避免脚本启动失败。
 
-import { ALERT_LEVELS, DEFAULT_SETTINGS, MAX_REFRESH_SEC, MIN_REFRESH_SEC, STORAGE_KEYS } from "./constants.js";
+import {
+  ALERT_LEVELS,
+  BAR_MODES,
+  DEFAULT_SETTINGS,
+  MAX_REFRESH_SEC,
+  MIN_REFRESH_SEC,
+  STORAGE_KEYS,
+} from "./constants.js";
 
 function readRaw(key) {
   try {
@@ -55,6 +62,7 @@ export function createStore() {
         autoRefresh:
           settings.autoRefresh === undefined ? DEFAULT_SETTINGS.autoRefresh : Boolean(settings.autoRefresh),
         alertLevel: ALERT_LEVELS.includes(settings.alertLevel) ? settings.alertLevel : DEFAULT_SETTINGS.alertLevel,
+        barMode: BAR_MODES.includes(settings.barMode) ? settings.barMode : DEFAULT_SETTINGS.barMode,
       };
     },
     writeSettings(patch) {
@@ -70,6 +78,7 @@ export function createStore() {
           patch && patch.autoRefresh !== undefined ? Boolean(patch.autoRefresh) : current.autoRefresh,
         alertLevel:
           patch && ALERT_LEVELS.includes(patch.alertLevel) ? patch.alertLevel : current.alertLevel,
+        barMode: patch && BAR_MODES.includes(patch.barMode) ? patch.barMode : current.barMode,
       };
       writeJson(STORAGE_KEYS.settings, next);
       return next;
