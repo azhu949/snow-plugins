@@ -25,6 +25,8 @@ export const DEFAULT_SETTINGS = {
   alertLevel: "normal",
   // 配额进度条口径：used = 条长表示已用，remaining = 条长表示剩余。
   barMode: "used",
+  // 订阅使用的 API 档案名：只统计这些档案的请求；空数组表示本机全部档案。
+  usageProfiles: [],
 };
 
 // 进度条口径白名单：新增取值时同步补 locales 与设置页选项。

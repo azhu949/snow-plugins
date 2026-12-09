@@ -12,7 +12,7 @@ Snow App 插件集合仓库。子目录包含两类插件：面板插件（发�
 | 红果短剧 | `com.snow.hongguo` | 0.1.10 | 面板插件：推荐、排行、分类筛选、热搜与搜索联想、结果触底加载、收藏追剧、逐集续播与本机 WebCodecs 解码播放（首段起播、增量音画解码、下一集预加载、分块保调倍速、清晰度切换、音量静音记忆、可选连播）；常驻后台模块经本机回环 HTTP 供流，封面与视频分段落盘缓存，支持一键清理 |
 | 翻译助手 | `com.snow.translator` | 0.1.0 | 客户端脚本插件（`.user.js`）：聊天输入工具栏翻译入口（修复工作台扳手右侧），浮层翻译、划词翻译、AI 回复翻译与输入框回写；内置谷歌 / 微软 / 百度 / DeepL / 大模型五引擎，主引擎失败时回退免费引擎 |
 | Docker 面板 | `com.snow.docker-panel` | 0.1.3 | 面板插件：容器列表与启停重启暂停删除、日志、inspect、资源占用，镜像列表与拉取/删除，镜像行可经 SSH 上传本机镜像到远程服务器；扫描当前项目的 Dockerfile 与 compose 文件，每个 Dockerfile 一份可修改的运行配置（服务器、上下文、镜像标记，以及平台、构建参数、端口绑定、挂载、环境变量与运行选项），一键在已保存的远程服务器上构建并运行（本机不需要 Docker daemon）；独立的「远程」标签页管理多台 SSH 服务器 |
-| 订阅余量 | `com.snow.subscription-meter` | 0.1.2 | 客户端脚本插件（`.user.js`）：聊天输入栏入口（翻译助手右侧），悬停展开 Snow AI Router 订阅余量（订阅计划、状态与有效期、已用额度、配额窗口），并给出额度耗尽预测与窗口内可支撑用量，支持 token 登录、手动与定时刷新、中英繁三语界面，失败时保留上一次快照 |
+| 订阅余量 | `com.snow.subscription-meter` | 0.1.3 | 客户端脚本插件（`.user.js`）：聊天输入栏入口（翻译助手右侧），悬停展开 Snow AI Router 订阅余量（订阅计划、状态与有效期、已用额度、配额窗口），并给出额度耗尽预测与窗口内可支撑用量，支持 token 登录、手动与定时刷新、中英繁三语界面，失败时保留上一次快照 |
 | QQ 消息 | `com.snow.qq-viewer` | 0.1.1 | 面板插件：本机 QQ NT 聊天记录只读查看器，会话列表、消息气泡、搜索与增量同步；只解密 nt_msg.db 的副本，不写回 QQ 数据目录，也不连接腾讯服务器 |
 
 ### 修复工作台：功能范围
@@ -205,7 +205,7 @@ config-set scope=userscripts key="new" value={sourcePath: "D:/ai-workspace/snow-
 - `snow-token-meter`：发布前在其目录下执行 `npm run build`，把 `dist/snow-token-meter.user.js` 作为 Release 资产上传；`@version` 由构建脚本从 `package.json` 写入，两者始终一致。
 - `snow-token-meter` 的市场索引条目同样使用 `kind: "script"`，下载地址指向该 `.user.js` 资产，`sha256` 取产物的 SHA-256；`id` 与元数据头 `@namespace` 一致（`com.snow.token-meter`）。
 - `snow-translator`：发布前在其目录下执行 `npm run build`，把 `dist/snow-translator.user.js` 作为 Release 资产上传；`id` 与元数据头 `@namespace` 一致（`com.snow.translator`），不声明 `@snow-privacy`（不读取会话元数据，AI 回复文本经 DOM 取用）。
-- `snow-subscription-meter`：发布前在其目录下执行 `npm run build`，把 `dist/snow-subscription-meter.user.js` 作为 Release 资产上传；`id` 与元数据头 `@namespace` 一致（`com.snow.subscription-meter`），不声明 `@snow-privacy`（不读取宿主应用数据，只请求订阅接口）。
+- `snow-subscription-meter`：发布前在其目录下执行 `npm run build`，把 `dist/snow-subscription-meter.user.js` 作为 Release 资产上传；`id` 与元数据头 `@namespace` 一致（`com.snow.subscription-meter`），声明 `@snow-privacy usage`（只在配额窗口与订阅有效期区间内读取本机聚合 token 用量）。
 
 ## 许可
 

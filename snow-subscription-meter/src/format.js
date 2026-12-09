@@ -142,6 +142,25 @@ export function resolveCurrency(displayType, planCurrency) {
   return /^[A-Z]{3}$/.test(currency) ? currency : "USD";
 }
 
+// token 紧凑单位：与用量页一致，按 B / M / K 缩写，避免长数字撑破浮层。
+const TOKEN_UNITS = Object.freeze([
+  { value: 1e9, suffix: "B" },
+  { value: 1e6, suffix: "M" },
+  { value: 1e3, suffix: "K" },
+]);
+
+/** 1234567 → 1.23M；999 → 999。非数字按 0 处理，负值归零。 */
+export function formatTokens(value) {
+  const number = Math.max(0, toNumber(value));
+  for (const unit of TOKEN_UNITS) {
+    if (number < unit.value) continue;
+    const scaled = number / unit.value;
+    const digits = scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
+    return `${scaled.toFixed(digits).replace(/\.0+$/, "")}${unit.suffix}`;
+  }
+  return String(Math.round(number));
+}
+
 /** 金额展示：整数不带小数，>=1 保留两位，<1 保留四位；前缀跟随币种。 */
 export function formatMoney(value, currency = "USD") {
   const number = toNumber(value);

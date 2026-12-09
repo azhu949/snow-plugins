@@ -10,6 +10,7 @@ import {
   formatMoney,
   formatSlashDateTime,
   formatSlashDateTimeShort,
+  formatTokens,
   fullNumber,
   quotaToAmount,
   remainingTone,
@@ -302,6 +303,16 @@ function MainView({ t, state, actions }) {
   const planTitle =
     (plan && plan.title) || shown.group || t("panel.planFallback", { id: shown.planId || shown.id || "-" });
   const totalUsedText = amountText(shown.used);
+  // 当前订阅有效期内的本机 token 累计：只对生效订阅展示，切换查看其它订阅时不借用。
+  const activeLocalTotal =
+    shownIsActive && shown.localTokens && shown.localTokens.ok ? shown.localTokens : null;
+  const totalTokenText = activeLocalTotal
+    ? t("panel.totalTokens", { tokens: formatTokens(activeLocalTotal.used) })
+    : "";
+  // 本机 token 无法给出时按原因提示；no-window 只表示窗口区间缺失，不单独提示。
+  const localTokensHint = shownIsActive
+    ? localTokensHintKey(String(snapshot.localTokensError || ""))
+    : "";
   // 到期前一周内给出续费引导：只跳转站点，不做任何写操作。
   const renewSoon = Boolean(shown.endTime > 0 && secondsLeft <= 7 * 86400);
   // 只有拿到剩余百分比才有可复制的摘要内容。
@@ -438,6 +449,9 @@ function MainView({ t, state, actions }) {
               item.endTime > 0 ? formatDuration(item.endTime * 1000 - currentMs, durationUnits) : "";
             let forecastNode = null;
             let forecastMeta = null;
+            // 窗口内 token：只在当前生效订阅上展示；其它订阅没有 usage 口径。
+            const localTokens =
+              shownIsActive && item.localTokens && item.localTokens.ok ? item.localTokens : null;
             if (forecast) {
               if (forecast.exhausted) {
                 forecastNode = h("div", { class: "sq-window-forecast is-low" }, t("panel.forecastExhausted"));
@@ -489,6 +503,14 @@ function MainView({ t, state, actions }) {
                   "span",
                   { class: "sq-window-amount" },
                   item.limit > 0 ? `${usedText}/${limitText}` : usedText,
+                  // 窗口内本机 token 与金额同排，弱化颜色但不再单独占一行。
+                  localTokens
+                    ? h(
+                        "span",
+                        { class: "sq-window-tokens" },
+                        ` · ${t("panel.windowTokens", { tokens: formatTokens(localTokens.used) })}`,
+                      )
+                    : null,
                 ),
                 remaining === null
                   ? null
@@ -539,13 +561,20 @@ function MainView({ t, state, actions }) {
         )
       : null,
     amountsUnknown ? h("p", { class: "sq-hint" }, t("panel.rateUnknown")) : null,
+    // 本机 token 一列无法给出时按原因提示：未授权、宿主不支持、读取失败含义不同。
+    localTokensHint ? h("p", { class: "sq-hint" }, t(localTokensHint)) : null,
     error ? h("p", { class: "sq-inline-error" }, errorMessage(t, error)) : null,
     h(
       "footer",
       { class: "sq-foot" },
       h("span", null, updated ? t("panel.updated", { time: updated }) : ""),
       stale ? h("span", { class: "sq-foot-warn" }, t("panel.stale")) : null,
-      h("span", { class: "sq-foot-tag" }, t("panel.totalUsed", { amount: totalUsedText })),
+      h(
+        "span",
+        { class: "sq-foot-tag" },
+        t("panel.totalUsed", { amount: totalUsedText }),
+        totalTokenText ? h("span", { class: "sq-foot-tokens" }, ` · ${totalTokenText}`) : "",
+      ),
     ),
   );
 }
@@ -818,6 +847,34 @@ function LoginView({ t, state, actions }) {
   );
 }
 
+// 档案名列表：支持中英文逗号 / 分号分隔，去空、去重，保持输入顺序。
+function splitProfiles(text) {
+  const seen = new Set();
+  const result = [];
+  for (const part of String(text || "").split(/[,;，；]+/)) {
+    const name = part.trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    result.push(name);
+  }
+  return result;
+}
+
+// 本机 token 失败原因 → 提示文案：no-window 只表示窗口区间缺失，不提示。
+function localTokensHintKey(reason) {
+  if (reason === "privacy-declaration-missing" || reason === "withheld") return "panel.localTokensDenied";
+  if (reason === "host-missing" || reason === "shape") return "panel.localTokensUnsupported";
+  if (
+    reason === "request-failed" ||
+    reason === "timeout" ||
+    reason === "no-summary" ||
+    reason === "missing"
+  ) {
+    return "panel.localTokensFailed";
+  }
+  return "";
+}
+
 function SettingsView({ t, state, actions }) {
   const [serverUrl, setServerUrl] = useState(state.settings.serverUrl);
   const [refreshSec, setRefreshSec] = useState(state.settings.refreshSec);
@@ -828,13 +885,53 @@ function SettingsView({ t, state, actions }) {
   const [autoRefresh, setAutoRefresh] = useState(state.settings.autoRefresh);
   const [alertLevel, setAlertLevel] = useState(state.settings.alertLevel);
   const [barMode, setBarMode] = useState(state.settings.barMode);
+  const [profilesText, setProfilesText] = useState(() =>
+    (state.settings.usageProfiles || []).join(", "),
+  );
+  const [customProfile, setCustomProfile] = useState("");
+  // 引擎同步档案列表后（例如删掉了某个档案）把输入框回填成最新选择。
+  useEffect(() => {
+    setProfilesText((state.settings.usageProfiles || []).join(", "));
+  }, [state.settings.usageProfiles]);
   const [formError, setFormError] = useState("");
   const [saved, setSaved] = useState(false);
   const [relogin, setRelogin] = useState(false);
+  // 档案候选项来自 apiProfiles 域（当前存在的档案）；已选中的也显示，便于取消。
+  const knownProfiles = state.usageProfileNames || [];
+  const profileOptions = Array.from(new Set([...knownProfiles, ...splitProfiles(profilesText)]));
+  const selectedProfiles = splitProfiles(profilesText);
+  // 已保存但不在当前候选里的档案名：可能已改名或删除，标记出来由用户确认后移除。
+  const missingProfiles =
+    knownProfiles.length > 0
+      ? selectedProfiles.filter((name) => !knownProfiles.includes(name))
+      : [];
   const options = useMemo(() => {
     const values = new Set([...REFRESH_OPTIONS, state.settings.refreshSec]);
     return Array.from(values).sort((a, b) => a - b);
   }, [state.settings.refreshSec]);
+
+  function toggleProfile(name) {
+    const next = selectedProfiles.includes(name)
+      ? selectedProfiles.filter((item) => item !== name)
+      : [...selectedProfiles, name];
+    setProfilesText(next.join(", "));
+  }
+
+  // 只改本地输入，仍需用户点「保存」才落盘：后台刷新不再改写过滤条件。
+  function removeMissingProfiles() {
+    setProfilesText(
+      selectedProfiles.filter((name) => !missingProfiles.includes(name)).join(", "),
+    );
+  }
+
+  // 候选项里没有的档案名可以手动补充，提交时与下拉选择合并成同一个数组。
+  function addCustomProfile() {
+    const name = customProfile.trim();
+    if (!name) return;
+    const next = selectedProfiles.includes(name) ? selectedProfiles : [...selectedProfiles, name];
+    setProfilesText(next.join(", "));
+    setCustomProfile("");
+  }
 
   function submit(event) {
     event.preventDefault();
@@ -864,10 +961,12 @@ function SettingsView({ t, state, actions }) {
       autoRefresh,
       alertLevel,
       barMode,
+      usageProfiles: splitProfiles(profilesText),
     });
     // 表单状态与生效值对齐：下拉回显新间隔，自定义框按是否预设值填充或清空。
     setRefreshSec(nextRefresh);
     setCustomSec(REFRESH_OPTIONS.includes(nextRefresh) ? "" : String(nextRefresh));
+    setProfilesText(splitProfiles(profilesText).join(", "));
     setSaved(true);
     setRelogin(tokenWillClear);
     window.setTimeout(() => {
@@ -965,6 +1064,85 @@ function SettingsView({ t, state, actions }) {
       ),
     ),
     h("p", { class: "sq-hint" }, t("settings.barHint")),
+    h(
+      "div",
+      { class: "sq-field" },
+      h("span", null, t("settings.usageProfiles")),
+      h(
+        "details",
+        { class: "sq-multiselect" },
+        h(
+          "summary",
+          { class: "sq-select-trigger" },
+          h(
+            "span",
+            { class: "sq-select-value" },
+            selectedProfiles.length
+              ? selectedProfiles.join("、")
+              : t("settings.usageProfilesAll"),
+          ),
+          h(Icon, { name: "ChevronDown", size: 13, className: "sq-select-chevron" }),
+        ),
+        h(
+          "div",
+          { class: "sq-select-menu" },
+          profileOptions.length > 0
+            ? profileOptions.map((name) => {
+                const missing = missingProfiles.includes(name);
+                return h(
+                  "label",
+                  { class: `sq-select-option${missing ? " is-missing" : ""}`, key: name },
+                  h("input", {
+                    type: "checkbox",
+                    checked: selectedProfiles.includes(name),
+                    onChange: () => toggleProfile(name),
+                  }),
+                  h(
+                    "span",
+                    { title: name },
+                    missing ? `${name} · ${t("settings.usageProfilesMissing")}` : name,
+                  ),
+                );
+              })
+            : h("p", { class: "sq-select-empty" }, t("settings.usageProfilesEmpty")),
+          missingProfiles.length > 0
+            ? h(
+                "div",
+                { class: "sq-select-missing" },
+                h("p", { class: "sq-hint" }, t("settings.usageProfilesMissingHint")),
+                h(
+                  "button",
+                  { type: "button", class: "sq-text-btn", onClick: removeMissingProfiles },
+                  t("settings.usageProfilesRemoveMissing", { count: missingProfiles.length }),
+                ),
+              )
+            : null,
+          h(
+            "div",
+            { class: "sq-select-custom" },
+            h("input", {
+              type: "text",
+              value: customProfile,
+              spellcheck: false,
+              placeholder: t("settings.usageProfilesCustomPlaceholder"),
+              onInput: (event) => setCustomProfile(event.currentTarget.value),
+              onKeyDown: (event) => {
+                if (event.key !== "Enter") return;
+                event.preventDefault();
+                addCustomProfile();
+              },
+            }),
+            h(
+              "button",
+              { type: "button", class: "sq-select-add", onClick: addCustomProfile },
+              t("settings.usageProfilesAdd"),
+            ),
+          ),
+        ),
+      ),
+    ),
+    h("p", { class: "sq-hint" }, t("settings.usageProfilesHint")),
+    h("p", { class: "sq-hint" }, t("settings.localTokensHint")),
     h("p", { class: "sq-hint" }, t("settings.urgentHint")),
     h("p", { class: "sq-hint" }, state.hasToken ? t("settings.serverChangeHint") : t("settings.mock")),
     formError ? h("p", { class: "sq-inline-error" }, formError) : null,

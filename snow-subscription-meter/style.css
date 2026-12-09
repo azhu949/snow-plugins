@@ -650,12 +650,194 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 窗口内 token：与金额同排，用正文色和中等字重提亮，不加背景与装饰。 */
+.sq-window-tokens {
+  margin-left: 2px;
+  color: var(--sq-text);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
 .sq-actions-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   margin-top: 8px;
+}
+
+/* 设置页档案多选：原生 details 下拉，展开后是勾选列表，不额外引状态。 */
+.sq-multiselect {
+  margin: 0 0 7px;
+}
+
+.sq-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--sq-line);
+  border-radius: 7px;
+  background: var(--sq-surface-2);
+  color: var(--sq-text);
+  font-size: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.sq-select-trigger::marker {
+  content: "";
+}
+
+.sq-select-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.sq-select-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sq-select-chevron {
+  flex: none;
+  color: var(--sq-text-3);
+  transition: transform 0.15s ease;
+}
+
+.sq-multiselect[open] .sq-select-chevron {
+  transform: rotate(180deg);
+}
+
+.sq-select-menu {
+  margin-top: 6px;
+  padding: 6px;
+  border: 1px solid var(--sq-line);
+  border-radius: 7px;
+  background: var(--sq-surface-2);
+  max-height: 200px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+
+.sq-select-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 5px;
+  border-radius: 5px;
+  color: var(--sq-text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.sq-select-option:hover {
+  background: var(--sq-surface-3);
+}
+
+/* 档案名单行省略，避免长名字把选项撑破。 */
+.sq-select-option > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 自绘勾选框：优先级高于 .sq-field input，避免被表单的 100% 宽 / 30px 高撑大。 */
+.sq-select-option > input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  position: relative;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--sq-line);
+  border-radius: 4px;
+  background: var(--sq-surface);
+  cursor: pointer;
+}
+
+.sq-select-option > input[type="checkbox"]:checked {
+  border-color: var(--sq-accent);
+  background: var(--sq-accent);
+}
+
+.sq-select-option > input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid #ffffff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.sq-select-option > input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--sq-focus);
+}
+
+.sq-select-empty {
+  margin: 2px 4px 6px;
+  color: var(--sq-text-3);
+  font-size: 11px;
+}
+
+/* 已保存但当前不存在的档案名：弱化显示，由用户确认后手动移除。 */
+.sq-select-option.is-missing {
+  color: var(--sq-text-3);
+}
+
+.sq-select-missing {
+  margin: 6px 4px 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--sq-line-soft);
+}
+
+.sq-select-missing .sq-hint {
+  margin: 0 0 4px;
+}
+
+.sq-select-custom {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--sq-line-soft);
+}
+
+.sq-select-custom input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.sq-select-add {
+  flex: none;
+  padding: 0 10px;
+  border: 1px solid var(--sq-line);
+  border-radius: var(--sq-r-sm);
+  background: var(--sq-surface-3);
+  color: var(--sq-text-2);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.sq-select-add:hover {
+  color: var(--sq-text);
+  border-color: var(--sq-accent);
 }
 
 .sq-window .sq-bar {
@@ -671,9 +853,11 @@
 
 .sq-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  row-gap: 3px;
   margin-top: 12px;
   padding-top: 8px;
   border-top: 1px solid var(--sq-line-soft);
@@ -682,10 +866,18 @@
 }
 
 .sq-foot-tag {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 55%;
+}
+
+/* 累计 token 比累计金额略亮一档，保证数字可读又不过分抢眼。 */
+.sq-foot-tokens {
+  color: var(--sq-text-2);
+  font-weight: 500;
 }
 
 .sq-foot-warn {

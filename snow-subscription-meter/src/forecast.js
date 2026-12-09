@@ -100,10 +100,11 @@ function buildForecast(window, entry, nowMs) {
 }
 
 // 最小二乘拟合 used 对时间（分钟）的斜率：比首尾两点更抗单次抖动。
-function fitRate(samples) {
+// key 用于选择样本字段：配额采样是 used，本机 token 采样是 tokens。
+export function fitRate(samples, { key = "used" } = {}) {
   if (!Array.isArray(samples)) return null;
   const recent = samples
-    .filter((item) => item && Number.isFinite(item.t) && Number.isFinite(item.used))
+    .filter((item) => item && Number.isFinite(item.t) && Number.isFinite(item[key]))
     .slice(-MAX_FIT_SAMPLES);
   if (recent.length < MIN_FIT_SAMPLES) return null;
   const first = recent[0];
@@ -118,8 +119,8 @@ function fitRate(samples) {
   for (const item of recent) {
     const x = (item.t - first.t) / 60000;
     sumX += x;
-    sumY += item.used;
-    sumXY += x * item.used;
+    sumY += item[key];
+    sumXY += x * item[key];
     sumXX += x * x;
   }
   const denominator = count * sumXX - sumX * sumX;
