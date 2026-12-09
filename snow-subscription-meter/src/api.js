@@ -175,6 +175,105 @@ export async function fetchPlans(fetchFn, { serverUrl, token }) {
   return normalizePlans(await requestJson(fetchFn, endpoint, { token }));
 }
 
+/**
+ * 站点用量聚合：/api/data/self 按小时返回 token_used / quota / count，
+ * 直接求和就是区间内的 token 与额度消耗，不需要逐条翻消费日志。
+ * 口径属于账号维度（含其它设备与网页端），与订阅额度同源。
+ */
+export async function fetchUsageTotals(fetchFn, { serverUrl, token, startTime, endTime }) {
+  const start = Math.floor(Number(startTime) || 0);
+  const end = Math.floor(Number(endTime) || 0);
+  if (!(start > 0) || !(end > start)) {
+    throw new SubscriptionError("no-window", "Usage range is not available");
+  }
+  const endpoint =
+    `${normalizeServerUrl(serverUrl)}/api/data/self` +
+    `?start_timestamp=${start}&end_timestamp=${end}&default_time=hour`;
+  const data = await requestJson(fetchFn, endpoint, { token });
+  // 只接受已知的行数组形态；空数组是合法结果（区间内没有消耗），结构不符则按失败处理，
+  // 不能回退成 0 后写进降频缓存，否则接口变更会被静默掩盖。
+  const rows = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : null;
+  if (!rows) {
+    throw new SubscriptionError("shape", "Unrecognized usage payload");
+  }
+  let tokens = 0;
+  let quota = 0;
+  let requests = 0;
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    tokens += toNumber(row.token_used);
+    quota += toNumber(row.quota);
+    requests += toNumber(row.count);
+  }
+  return {
+    ok: true,
+    used: Math.max(0, Math.floor(tokens)),
+    quota: Math.max(0, Math.floor(quota)),
+    requests: Math.max(0, Math.floor(requests)),
+  };
+}
+
+/**
+ * 消费日志合计：/api/data/self 按整点聚合，窗口起点不在整点时，
+ * 起点到下一个整点的不足一小时要用日志补齐（page_size 上限 100，逐页汇总）。
+ * 只读顶层 prompt_tokens / completion_tokens / quota，不解析其它字段。
+ * deadline 为整批查询的绝对毫秒截止时间：用尽后不再发起新页，直接按超时失败，
+ * 避免整批超时后剩余分页继续发送。命中页数上限时返回 truncated 标记，界面据此提示数字不完整。
+ */
+export async function fetchUsageLogTotals(fetchFn, { serverUrl, token, startTime, endTime, deadline = 0 }) {
+  const start = Math.floor(Number(startTime) || 0);
+  const end = Math.floor(Number(endTime) || 0);
+  if (!(start > 0) || !(end > start)) {
+    throw new SubscriptionError("no-window", "Usage range is not available");
+  }
+  const base = `${normalizeServerUrl(serverUrl)}/api/log/self`;
+  // 首段最多一小时，正常几十到几百条；最多翻 10 页（1000 条）防止异常时无限请求。
+  // 该接口的页码从 1 开始（p=0 与 p=1 都返回第一页），并按 id 去重兜底跨页重复。
+  const maxPages = 10;
+  const pageSize = 100;
+  const seen = new Set();
+  let tokens = 0;
+  let quota = 0;
+  let requests = 0;
+  let truncated = false;
+  for (let page = 1; page <= maxPages; page += 1) {
+    if (deadline > 0 && Date.now() >= deadline) {
+      throw new SubscriptionError("timeout", "Usage log pagination exceeded the batch budget");
+    }
+    const endpoint = `${base}?p=${page}&page_size=${pageSize}&type=2&start_timestamp=${start}&end_timestamp=${end}`;
+    const data = await requestJson(fetchFn, endpoint, { token });
+    // 只接受已知的 items 数组形态：缺失或改名说明接口结构变了，不能回退成空数组，
+    // 否则会被当成「没有用量」写进降频缓存，接口变更被静默掩盖。
+    if (!Array.isArray(data?.items)) {
+      throw new SubscriptionError("shape", "Unrecognized usage log payload");
+    }
+    const items = data.items;
+    const total = toNumber(data?.total);
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      const id = item.id === undefined || item.id === null ? "" : String(item.id);
+      if (id) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+      }
+      tokens += toNumber(item.prompt_tokens) + toNumber(item.completion_tokens);
+      quota += toNumber(item.quota);
+      requests += 1;
+    }
+    // total 缺失（0）不能当作「已取满」：继续翻页直到出现不满页或命中页数上限，
+    // 命中上限时由下一行置 truncated，避免数字长期偏小且不标注不完整。
+    if (items.length < pageSize || (total > 0 && page * pageSize >= total)) break;
+    // 本页是满页且仍有下一页：到页数上限时记录截断，不再静默丢弃剩余日志。
+    if (page === maxPages) truncated = true;
+  }
+  return {
+    used: Math.max(0, Math.floor(tokens)),
+    quota: Math.max(0, Math.floor(quota)),
+    requests: Math.max(0, requests),
+    truncated,
+  };
+}
+
 // 计划侧 period 可能返回别名（week/day/hour/month）或自定义窗口的 `custom:<秒>`：
 // 统一归一成 parseWindowKey 的 canonical kind，与窗口 key 的比较口径保持一致。
 function normalizeQuotaPeriod(rawPeriod, rawCustomSeconds) {

@@ -1,4 +1,4 @@
-// 用量采样与耗尽预测。
+// 用量采样与预测。
 // 采样只保留同一窗口周期内的点（window_start 相同）：窗口滚动后旧点立刻失效，
 // 否则上一周期的已用量会让斜率变成负数。预测只用于展示，不参与任何写入。
 
@@ -16,6 +16,29 @@ export function emptyHistory() {
   return { updatedAt: 0, windows: {} };
 }
 
+// 同一采样键：起点变化、已用量回退（接口没给起点时的兜底）或没有历史时视为新周期，
+// 旧点一律丢弃，避免上一周期的已用量把斜率压成负数。
+function pushSample(windows, key, start, used, nowMs) {
+  const previous = windows[key];
+  const samples = previous && Array.isArray(previous.samples) ? previous.samples : [];
+  const last = samples.length > 0 ? samples[samples.length - 1] : null;
+  const restarted =
+    !previous ||
+    !Array.isArray(previous.samples) ||
+    (start > 0 && Number(previous.start) !== start) ||
+    (last && Number.isFinite(last.used) && used < last.used);
+  let next = restarted ? [] : samples.slice();
+  next.push({ t: nowMs, used });
+  next = next
+    .filter((item) => item && Number.isFinite(item.t) && Number.isFinite(item.used))
+    .filter((item) => nowMs - item.t <= HISTORY_MAX_AGE_MS)
+    .slice(-HISTORY_MAX_SAMPLES);
+  const entry = previous && typeof previous === "object" ? { ...previous } : {};
+  entry.start = start;
+  entry.samples = next;
+  windows[key] = entry;
+}
+
 /**
  * 把当前快照的窗口已用量写入历史。
  * 纯函数：返回新的历史对象，不改动入参。
@@ -25,40 +48,75 @@ export function recordSamples(history, active, nowMs = Date.now()) {
     ? history
     : emptyHistory();
   const windows = { ...base.windows };
-  if (!active || !Array.isArray(active.windows)) return { updatedAt: nowMs, windows };
-  for (const window of active.windows) {
-    if (!window || !window.key) continue;
-    const used = Number(window.used);
-    if (!Number.isFinite(used)) continue;
-    const start = Number(window.startTime) || 0;
-    const previous = windows[window.key];
-    const last = previous && Array.isArray(previous.samples) ? previous.samples[previous.samples.length - 1] : null;
-    // 三种情况视为新窗口：周期起点变化、已用量回退（接口没给起点时的兜底）、没有历史。
-    const restarted =
-      !previous ||
-      !Array.isArray(previous.samples) ||
-      (start > 0 && Number(previous.start) !== start) ||
-      (last && Number.isFinite(last.used) && used < last.used);
-    let samples = restarted ? [] : previous.samples.slice();
-    samples.push({ t: nowMs, used });
-    samples = samples
-      .filter((item) => item && Number.isFinite(item.t) && Number.isFinite(item.used))
-      .filter((item) => nowMs - item.t <= HISTORY_MAX_AGE_MS)
-      .slice(-HISTORY_MAX_SAMPLES);
-    windows[window.key] = { start, samples };
+  if (!active) return { updatedAt: nowMs, windows };
+  if (Array.isArray(active.windows)) {
+    for (const window of active.windows) {
+      if (!window || !window.key) continue;
+      const used = Number(window.used);
+      if (!Number.isFinite(used)) continue;
+      pushSample(windows, window.key, Number(window.startTime) || 0, used, nowMs);
+    }
   }
   return { updatedAt: nowMs, windows };
 }
 
 /** 把每个窗口的预测结果挂到快照上（含空结果），供界面直接读取。 */
 export function annotateForecast(snapshot, history, nowMs = Date.now()) {
-  if (!snapshot || !snapshot.active || !Array.isArray(snapshot.active.windows)) return snapshot;
+  if (!snapshot || !snapshot.active) return snapshot;
   const windows = history && history.windows && typeof history.windows === "object" ? history.windows : {};
-  snapshot.active.windows = snapshot.active.windows.map((window) => ({
-    ...window,
-    forecast: buildForecast(window, windows[window.key], nowMs),
-  }));
+  if (Array.isArray(snapshot.active.windows)) {
+    snapshot.active.windows = snapshot.active.windows.map((window) => ({
+      ...window,
+      forecast: buildForecast(window, windows[window.key], nowMs),
+    }));
+  }
+  // 额度跑满换算只看当前快照里的数字，不需要采样历史。
+  annotateTokenForecast(snapshot);
   return snapshot;
+}
+
+/**
+ * 每个配额窗口「额度跑满大约等于多少 token」。
+ * 取站点区间内 token ÷ 同一区间的额度消耗得到的换算比例，再乘上窗口额度上限：
+ * 两侧都是站点口径、同一区间的数字，因此不受时间和采样次数影响。
+ * 用量读取失败或数值不全时返回 null，界面据此隐藏这一行。
+ */
+export function annotateTokenForecast(snapshot) {
+  if (!snapshot || !snapshot.active) return snapshot;
+  const active = snapshot.active;
+  if (Array.isArray(active.windows)) {
+    active.windows = active.windows.map((window) => {
+      const local = window.localTokens;
+      if (!local || !local.ok) return window;
+      // 日志截断时 token 与额度都只是下界，比例不可靠，不给出“额度跑满”换算。
+      if (local.truncated) {
+        return { ...window, localTokens: { ...local, projectedTokens: null } };
+      }
+      return {
+        ...window,
+        localTokens: {
+          ...local,
+          // 优先用同一统计区间的站点额度（Σquota），缺失时回退到窗口已用额度。
+          projectedTokens: projectQuotaTokens(
+            local.used,
+            Number(local.quota) > 0 ? local.quota : window.used,
+            window.limit,
+          ),
+        },
+      };
+    });
+  }
+  return snapshot;
+}
+
+// 本机 token ÷ 本窗口已用额度 × 额度上限。分母为 0、上限缺失或结果异常时不给数字。
+function projectQuotaTokens(tokens, used, limit) {
+  const tokenCount = Number(tokens);
+  const usedQuota = Number(used);
+  const limitQuota = Number(limit);
+  if (!(tokenCount > 0) || !(usedQuota > 0) || !(limitQuota > 0)) return null;
+  const value = (tokenCount / usedQuota) * limitQuota;
+  return Number.isFinite(value) && value > 0 ? value : null;
 }
 
 function buildForecast(window, entry, nowMs) {
@@ -99,12 +157,11 @@ function buildForecast(window, entry, nowMs) {
   };
 }
 
-// 最小二乘拟合 used 对时间（分钟）的斜率：比首尾两点更抗单次抖动。
-// key 用于选择样本字段：配额采样是 used，本机 token 采样是 tokens。
-export function fitRate(samples, { key = "used" } = {}) {
+// 最小二乘拟合已用量对时间（分钟）的斜率：比首尾两点更抗单次抖动。
+export function fitRate(samples) {
   if (!Array.isArray(samples)) return null;
   const recent = samples
-    .filter((item) => item && Number.isFinite(item.t) && Number.isFinite(item[key]))
+    .filter((item) => item && Number.isFinite(item.t) && Number.isFinite(item.used))
     .slice(-MAX_FIT_SAMPLES);
   if (recent.length < MIN_FIT_SAMPLES) return null;
   const first = recent[0];
@@ -119,8 +176,8 @@ export function fitRate(samples, { key = "used" } = {}) {
   for (const item of recent) {
     const x = (item.t - first.t) / 60000;
     sumX += x;
-    sumY += item[key];
-    sumXY += x * item[key];
+    sumY += item.used;
+    sumXY += x * item.used;
     sumXX += x * x;
   }
   const denominator = count * sumXX - sumX * sumX;

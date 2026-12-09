@@ -650,6 +650,15 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 额度跑满对应的 token 估算：弱化色小字，不抢已用金额的层次。 */
+.sq-window-projected {
+  margin-top: 3px;
+  color: var(--sq-text-2);
+  font-size: 10.5px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
 /* 窗口内 token：与金额同排，用正文色和中等字重提亮，不加背景与装饰。 */
 .sq-window-tokens {
   margin-left: 2px;

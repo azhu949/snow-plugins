@@ -20,7 +20,6 @@ import { createEngine } from "../engine.js";
 import { formatPercent } from "../format.js";
 import { createT } from "../i18n.js";
 import { createStore } from "../store.js";
-import { createLocalUsageSource } from "../usage.js";
 import { iconMarkup } from "../ui/icons.js";
 import Panel from "../ui/panel.js";
 import TopMeter, { MeterTip } from "../ui/top-meter.js";
@@ -104,17 +103,10 @@ function mount() {
   const injectedStyle = injectStyles(styles);
   const t = createT(currentLocale);
   const store = createStore();
-  // 本机用量数据源：只在宿主提供 snow.metadata 时可用（需 @snow-privacy usage 授权）。
-  // metadata 用 getter 延迟读取：挂载时桥接对象可能还没就绪。
-  const usageSource = createLocalUsageSource({
-    get metadata() {
-      return typeof snow !== "undefined" ? snow.metadata : null;
-    },
-  });
+  // token 用量直接走站点用量接口（/api/data/self），不读取宿主元数据，也不需要 API 档案。
   const engine = createEngine({
     store,
     fetchFn: (url, init) => snow.fetch(url, init),
-    usageSource,
   });
 
   // ---------------------------- 入口按钮 ----------------------------

@@ -51,20 +51,6 @@ function clampRefresh(value) {
   return Math.min(MAX_REFRESH_SEC, Math.max(MIN_REFRESH_SEC, seconds));
 }
 
-// 档案名集合：去空、去首尾空格、去重，保持用户填写顺序。
-function normalizeProfiles(value) {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set();
-  const result = [];
-  for (const item of value) {
-    const name = String(item || "").trim();
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    result.push(name);
-  }
-  return result;
-}
-
 export function createStore() {
   return {
     readSettings() {
@@ -77,7 +63,6 @@ export function createStore() {
           settings.autoRefresh === undefined ? DEFAULT_SETTINGS.autoRefresh : Boolean(settings.autoRefresh),
         alertLevel: ALERT_LEVELS.includes(settings.alertLevel) ? settings.alertLevel : DEFAULT_SETTINGS.alertLevel,
         barMode: BAR_MODES.includes(settings.barMode) ? settings.barMode : DEFAULT_SETTINGS.barMode,
-        usageProfiles: normalizeProfiles(settings.usageProfiles),
       };
     },
     writeSettings(patch) {
@@ -94,10 +79,6 @@ export function createStore() {
         alertLevel:
           patch && ALERT_LEVELS.includes(patch.alertLevel) ? patch.alertLevel : current.alertLevel,
         barMode: patch && BAR_MODES.includes(patch.barMode) ? patch.barMode : current.barMode,
-        usageProfiles:
-          patch && patch.usageProfiles !== undefined
-            ? normalizeProfiles(patch.usageProfiles)
-            : current.usageProfiles,
       };
       writeJson(STORAGE_KEYS.settings, next);
       return next;

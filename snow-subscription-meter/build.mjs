@@ -41,7 +41,6 @@ const banner = `// ==UserScript==
 // @snow-target  client
 // @snow-view    *
 // @snow-scope   global
-// @snow-privacy usage
 // @run-at       document-idle
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -99,10 +98,9 @@ try {
   if (
     !built.startsWith("// ==UserScript==\n") ||
     !built.includes("Copyright (c) 2015-present Jason Miller") ||
-    !built.includes("Permission is hereby granted") ||
-    !built.includes("@snow-privacy usage")
+    !built.includes("Permission is hereby granted")
   ) {
-    throw new Error("构建产物缺少 UserScript 元数据、隐私声明或第三方许可声明");
+    throw new Error("构建产物缺少 UserScript 元数据或第三方许可声明");
   }
   // 构建成功后才替换旧产物：Windows 上 rename 可覆盖已存在文件，
   // 目标被编辑器或杀毒软件短暂占用时退回复制。
