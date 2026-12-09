@@ -9,6 +9,10 @@ Thumbs.db
 # 依赖目录
 node_modules/
 
+# Python 字节码缓存
+__pycache__/
+*.pyc
+
 # 工作过程产物（issue 草稿与 payload、运行日志等）
 .snow/
 

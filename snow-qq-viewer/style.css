@@ -1,0 +1,1760 @@
+/* QQ 消息插件样式：统一前缀 qqv-，只使用宿主主题 token，深浅色自动跟随 */
+
+.qqv-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary, inherit);
+  --qqv-sub: var(--text-tertiary, rgba(128, 134, 146, 0.95));
+  --qqv-border: var(--border-color, rgba(128, 134, 146, 0.28));
+  --qqv-hover: var(--bg-hover, rgba(128, 134, 146, 0.14));
+  --qqv-accent: var(--accent-blue, #4f8cff);
+  --qqv-surface: var(--bg-elevated, rgba(128, 134, 146, 0.08));
+  --qqv-danger: var(--accent-red, #e5484d);
+  --qqv-ok: var(--accent-green, #2f9e44);
+  --qqv-radius: 8px;
+}
+
+.qqv-panel *,
+.qqv-panel *::before,
+.qqv-panel *::after {
+  box-sizing: border-box;
+}
+
+/* [UX优化]: 统一的键盘焦点环，仅在键盘操作时出现，鼠标点击不闪框。 */
+.qqv-panel button:focus-visible,
+.qqv-panel input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--qqv-accent) 72%, transparent);
+  outline-offset: 2px;
+}
+
+.qqv-panel button {
+  font-family: inherit;
+}
+
+.qqv-icon {
+  flex: none;
+  display: block;
+}
+
+.qqv-icon.spin {
+  animation: qqv-spin 0.9s linear infinite;
+}
+
+.qqv-spacer,
+.qqv-panel .spacer {
+  flex: 1;
+}
+
+/* ------------------------------- 顶部 ------------------------------- */
+.qqv-head {
+  flex: none;
+  padding: 11px 12px 7px;
+}
+
+.qqv-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.qqv-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qqv-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 62%;
+  padding: 1px 7px;
+  font-size: 10px;
+  line-height: 16px;
+  border-radius: 999px;
+  border: 1px solid var(--qqv-border);
+  color: var(--qqv-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qqv-badge.ok {
+  color: var(--qqv-ok);
+  border-color: color-mix(in srgb, var(--qqv-ok) 42%, transparent);
+  background: color-mix(in srgb, var(--qqv-ok) 9%, transparent);
+}
+
+.qqv-badge.busy {
+  color: var(--qqv-accent);
+  border-color: color-mix(in srgb, var(--qqv-accent) 42%, transparent);
+  background: color-mix(in srgb, var(--qqv-accent) 9%, transparent);
+}
+
+.qqv-badge.error {
+  color: var(--qqv-danger);
+  border-color: color-mix(in srgb, var(--qqv-danger) 42%, transparent);
+  background: color-mix(in srgb, var(--qqv-danger) 9%, transparent);
+}
+
+.qqv-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--qqv-sub);
+}
+
+.qqv-sub-account,
+.qqv-sub-time {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qqv-sub-account {
+  max-width: 60%;
+}
+
+.qqv-dot-sep {
+  flex: none;
+  opacity: 0.6;
+}
+
+/* [UX优化]: 设置这类低频入口收成图标按钮，避免和主操作争夺注意力。 */
+.qqv-icon-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--qqv-sub);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.qqv-icon-btn:hover {
+  color: var(--text-primary, inherit);
+  background: var(--qqv-hover);
+}
+
+.qqv-icon-btn:active {
+  transform: scale(0.94);
+}
+
+.qqv-progress {
+  flex: none;
+  position: relative;
+  height: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--qqv-accent) 16%, transparent);
+}
+
+.qqv-progress span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 38%;
+  background: var(--qqv-accent);
+  border-radius: 2px;
+  animation: qqv-indeterminate 1.15s ease-in-out infinite;
+}
+
+/* [UX优化]: 轻量横幅承载「需要用户处理」的状态，不打断浏览。 */
+.qqv-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 12px 6px;
+  padding: 6px 9px;
+  font-size: 10px;
+  color: var(--qqv-sub);
+  background: color-mix(in srgb, var(--qqv-accent) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--qqv-accent) 26%, transparent);
+  border-radius: 8px;
+}
+
+.qqv-banner > .qqv-icon {
+  color: var(--qqv-accent);
+}
+
+.qqv-banner-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.5;
+}
+
+/* ------------------------------- 工具栏 ------------------------------- */
+.qqv-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 9px;
+}
+
+.qqv-icon-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--qqv-sub);
+  background: transparent;
+  border: 1px solid var(--qqv-border);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.qqv-icon-btn:hover {
+  color: inherit;
+  background: var(--qqv-hover);
+}
+
+.qqv-icon-btn.active {
+  color: var(--qqv-accent);
+  border-color: color-mix(in srgb, var(--qqv-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--qqv-accent) 10%, transparent);
+}
+
+.qqv-icon-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--qqv-accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+.qqv-main.collapsed .qqv-sidebar {
+  display: none;
+}
+
+.qqv-search {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+/* [UX优化]: 折叠左侧列表后，搜索结果以搜索框下方下拉浮层呈现，不挤占消息区。 */
+.qqv-search-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 268px;
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--bg-elevated, rgba(24, 26, 31, 0.98));
+  border: 1px solid var(--qqv-border);
+  border-radius: 10px;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.22);
+}
+
+.qqv-search-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 6px;
+  font-size: 12px;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.qqv-search-item.active,
+.qqv-search-item:hover {
+  background: var(--qqv-hover);
+}
+
+.qqv-search-item .qqv-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+}
+
+.qqv-search-item-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qqv-search-item-kind {
+  flex: none;
+  font-size: 10px;
+  color: var(--qqv-sub);
+}
+
+.qqv-search-empty {
+  padding: 9px 8px;
+  font-size: 11px;
+  color: var(--qqv-sub);
+}
+
+.qqv-search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--qqv-sub);
+  pointer-events: none;
+}
+
+.qqv-input {
+  width: 100%;
+  height: 32px;
+  min-width: 0;
+  padding: 0 30px 0 28px;
+  font-size: 12px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--qqv-border);
+  border-radius: 8px;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.qqv-input:hover {
+  border-color: color-mix(in srgb, var(--qqv-sub) 55%, transparent);
+}
+
+.qqv-input:focus {
+  border-color: var(--qqv-accent);
+  background: color-mix(in srgb, var(--qqv-accent) 5%, transparent);
+}
+
+.qqv-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.qqv-input::placeholder {
+  color: var(--qqv-sub);
+}
+
+.qqv-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.qqv-input.invalid {
+  border-color: color-mix(in srgb, var(--qqv-danger) 65%, transparent);
+  background: color-mix(in srgb, var(--qqv-danger) 6%, transparent);
+}
+
+.qqv-clear {
+  position: absolute;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--qqv-sub);
+  background: transparent;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.qqv-clear:hover {
+  color: var(--text-primary, inherit);
+  background: var(--qqv-hover);
+}
+
+/* ------------------------------- 按钮 ------------------------------- */
+.qqv-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 11px;
+  font-size: 12px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--qqv-border);
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+}
+
+.qqv-btn:hover {
+  background: var(--qqv-hover);
+}
+
+.qqv-btn:active {
+  transform: translateY(1px);
+}
+
+.qqv-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+  transform: none;
+}
+
+.qqv-btn.primary {
+  color: var(--on-solid, #fff);
+  background: var(--qqv-accent);
+  border-color: transparent;
+}
+
+.qqv-btn.primary:hover {
+  background: color-mix(in srgb, var(--qqv-accent) 88%, #000);
+}
+
+.qqv-btn.danger {
+  color: var(--on-solid, #fff);
+  background: var(--qqv-danger);
+  border-color: transparent;
+}
+
+.qqv-btn.danger:hover {
+  background: color-mix(in srgb, var(--qqv-danger) 88%, #000);
+}
+
+.qqv-btn.small {
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 11px;
+  border-radius: 7px;
+}
+
+.qqv-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  font-size: 10px;
+  color: var(--qqv-sub);
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.qqv-link:hover {
+  color: var(--qqv-accent);
+  background: var(--qqv-hover);
+}
+
+/* ------------------------------- 主体 ------------------------------- */
+.qqv-main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  border-top: 1px solid var(--qqv-border);
+}
+
+.qqv-sidebar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: clamp(132px, 33%, 188px);
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--qqv-border);
+}
+
+.qqv-tabs {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--qqv-border);
+}
+
+.qqv-tab {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 7px;
+  font-size: 11px;
+  color: var(--qqv-sub);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.qqv-tab:hover {
+  background: var(--qqv-hover);
+}
+
+.qqv-tab.active {
+  color: var(--qqv-accent);
+  background: color-mix(in srgb, var(--qqv-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--qqv-accent) 30%, transparent);
+  font-weight: 600;
+}
+
+.qqv-tab-count {
+  font-size: 10px;
+  font-weight: 400;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+.qqv-conv-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.qqv-conv {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  min-height: 46px;
+  padding: 7px 9px;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-left: 2px solid transparent;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.qqv-conv:hover {
+  background: var(--qqv-hover);
+}
+
+.qqv-conv.active {
+  background: color-mix(in srgb, var(--qqv-accent) 10%, transparent);
+  border-left-color: var(--qqv-accent);
+}
+
+.qqv-avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  color: var(--qqv-sub);
+  background: var(--qqv-surface);
+  border: 1px solid var(--qqv-border);
+}
+
+.qqv-avatar.group {
+  color: var(--qqv-accent);
+  border-color: color-mix(in srgb, var(--qqv-accent) 26%, transparent);
+  background: color-mix(in srgb, var(--qqv-accent) 10%, transparent);
+}
+
+.qqv-conv-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.qqv-conv-title {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qqv-conv-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  font-size: 10px;
+  color: var(--qqv-sub);
+}
+
+.qqv-conv-kind {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qqv-conv-count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------- 会话区 ------------------------------- */
+.qqv-thread {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.qqv-thread-head {
+  flex: none;
+  padding: 7px 12px 6px;
+  border-bottom: 1px solid var(--qqv-border);
+}
+
+.qqv-thread-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.qqv-thread-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qqv-thread-sub {
+  margin-top: 1px;
+  font-size: 10px;
+  color: var(--qqv-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qqv-messages {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 14px 18px;
+  /* [UX修复]: 始终保留纵向滚动条（overflow-y: scroll），不再让它随内容高度出现/消失。
+     旧写法 overflow: auto + scrollbar-gutter: stable 在部分 Chromium 版本下仍会让
+     内容宽度来回变化，滚动时右侧 thumb 反复重算，看起来一直在颤抖。 */
+  overflow-x: hidden;
+  overflow-y: scroll;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  scrollbar-gutter: auto;
+  /* [UX修复]: 贴底由脚本精确控制，禁用平滑滚动，避免原生动画与校准互相拉扯。 */
+  scroll-behavior: auto;
+}
+
+/* [UX修复]: 内容层独立于滚动容器，供 ResizeObserver 观察真实内容高度。 */
+.qqv-msg-list {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* [UX优化]: 连续消息按发送者与 5 分钟窗口合并，去掉重复姓名/时间造成的视觉碎片。 */
+.qqv-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 100%;
+  margin-top: 14px;
+}
+
+.qqv-msg.grouped {
+  margin-top: 3px;
+}
+
+.qqv-msg.mine {
+  justify-content: flex-end;
+}
+
+.qqv-msg-avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-top: 19px;
+  border: 1px solid var(--qqv-border);
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+
+.qqv-msg-avatar.ghost {
+  visibility: hidden;
+}
+
+.qqv-msg-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  max-width: min(78%, 560px);
+}
+
+.qqv-msg.mine .qqv-msg-main {
+  align-items: flex-end;
+  max-width: min(74%, 560px);
+}
+
+.qqv-msg-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  padding: 0 3px;
+}
+
+.qqv-msg.mine .qqv-msg-meta {
+  justify-content: flex-end;
+}
+
+.qqv-msg-name {
+  min-width: 0;
+  max-width: 60%;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--qqv-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qqv-msg-time {
+  flex: none;
+  font-size: 10px;
+  color: var(--qqv-sub);
+  opacity: 0.82;
+  font-variant-numeric: tabular-nums;
+}
+
+/* [UX优化]: 正文 13px / 1.65，气泡内边距加宽，中文长段落更易读。 */
+.qqv-bubble {
+  max-width: 100%;
+  padding: 8px 11px;
+  border-radius: 4px 12px 12px 12px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-primary, inherit);
+  background: var(--qqv-surface);
+  border: 1px solid color-mix(in srgb, var(--qqv-border) 55%, transparent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  transition: border-color 0.15s ease;
+}
+
+.qqv-msg.grouped .qqv-bubble {
+  border-radius: 6px 12px 12px 6px;
+}
+
+.qqv-msg:hover .qqv-bubble {
+  border-color: color-mix(in srgb, var(--qqv-border) 90%, transparent);
+}
+
+/* [UX优化]: 自己的消息改为低饱和强调色，避免长段中文压在整块高饱和蓝底上。 */
+.qqv-msg.mine .qqv-bubble {
+  color: var(--text-primary, inherit);
+  background: color-mix(in srgb, var(--qqv-accent) 15%, transparent);
+  border-color: color-mix(in srgb, var(--qqv-accent) 28%, transparent);
+  border-radius: 12px 4px 12px 12px;
+}
+
+.qqv-msg.mine.grouped .qqv-bubble {
+  border-radius: 12px 6px 6px 12px;
+}
+
+.qqv-bubble.media {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--qqv-sub);
+  font-style: normal;
+  background: color-mix(in srgb, var(--qqv-accent) 7%, transparent);
+  border-style: dashed;
+}
+
+.qqv-msg.mine .qqv-bubble.media {
+  color: var(--text-primary, inherit);
+  opacity: 1;
+}
+
+/* [UX修复]: 图片消息直接渲染缩略图，点击在本机浮层查看原图。 */
+.qqv-bubble.image-bubble {
+  padding: 4px;
+  background: transparent;
+  border-color: color-mix(in srgb, var(--qqv-border) 50%, transparent);
+}
+
+/* [UX修复]: 图片消息带文字说明时，图片与配文上下排列，配文不截断。 */
+.qqv-media-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 100%;
+}
+
+/* [UX修复]: 表情（Emoji/emoji-recv）用 120px 方形展示，不放大成普通图片。 */
+.qqv-image.emoji,
+.qqv-image-loading.emoji,
+.qqv-image-error.emoji {
+  width: min(120px, 100%);
+  aspect-ratio: 1 / 1;
+}
+
+.qqv-caption {
+  max-width: min(240px, 100%);
+  padding: 4px 6px 2px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-primary, inherit);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* [UX修复]: 引用块显示在气泡上方，左侧竖线 + 浅底，不抢正文视觉重心。 */
+.qqv-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border-left: 3px solid color-mix(in srgb, var(--qqv-accent) 45%, transparent);
+  border-radius: 4px 8px 8px 4px;
+  background: color-mix(in srgb, var(--qqv-border) 16%, transparent);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--qqv-sub);
+}
+
+.qqv-quote-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qqv-quote-text {
+  display: -webkit-box;
+  max-height: 3.4em;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.qqv-image.compact,
+.qqv-image-loading.compact,
+.qqv-image-error.compact {
+  width: min(96px, 100%);
+  aspect-ratio: 1 / 1;
+}
+
+.qqv-image.compact img {
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+/* [UX修复]: 容器固定 4:3，加载中 / 成功 / 失败三种状态几何完全一致。
+   图片解码前后不再改变行高，右手边滚动条 thumb 也就不会随加载节奏反复重算而颤抖。 */
+.qqv-image {
+  display: block;
+  width: min(240px, 100%);
+  aspect-ratio: 4 / 3;
+  padding: 0;
+  overflow: hidden;
+  background: var(--qqv-surface);
+  border: none;
+  border-radius: 8px;
+  cursor: zoom-in;
+}
+
+.qqv-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.qqv-image-loading,
+.qqv-image-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: min(240px, 100%);
+  aspect-ratio: 4 / 3;
+  padding: 10px;
+  font-size: 11px;
+  color: var(--qqv-sub);
+  background: color-mix(in srgb, var(--qqv-accent) 6%, transparent);
+  border-radius: 8px;
+}
+
+.qqv-media-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.qqv-media-hint {
+  width: 100%;
+  font-size: 10px;
+  color: var(--qqv-sub);
+}
+
+.qqv-lightbox {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 10px;
+}
+
+.qqv-lightbox img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.3);
+  object-fit: contain;
+}
+
+.qqv-lightbox-close {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  color: var(--text-primary, inherit);
+  background: var(--bg-surface, var(--bg-elevated, #1f1f22));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+}
+
+.qqv-day {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 18px 0 6px;
+  padding: 0;
+  font-size: 10px;
+  color: var(--qqv-sub);
+}
+
+.qqv-day:first-child {
+  margin-top: 2px;
+}
+
+.qqv-day span {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--qqv-surface);
+}
+
+/* [修复]: 消息列表顶部的「加载更早的消息」槽位。三态同高，切换时不改变内容高度。 */
+.qqv-load-older {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  margin: 0 0 4px;
+  padding: 0 10px;
+  font-size: 11px;
+  color: var(--qqv-accent);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--qqv-accent) 30%, transparent);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.qqv-load-older.busy,
+.qqv-load-older.is-end {
+  color: var(--qqv-sub);
+  border-color: transparent;
+  cursor: default;
+}
+
+/* [UX优化]: 阅读历史时新消息只提示、不抢滚动位置。 */
+.qqv-jump {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  font-size: 11px;
+  color: var(--qqv-accent);
+  background: var(--bg-surface, var(--bg-elevated, #1f1f22));
+  border: 1px solid color-mix(in srgb, var(--qqv-accent) 40%, transparent);
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+  cursor: pointer;
+  animation: qqv-toast-in 0.16s ease-out;
+}
+
+/* ------------------------------- 空状态 ------------------------------- */
+.qqv-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  padding: 24px 18px;
+  color: var(--qqv-sub);
+  text-align: center;
+}
+
+.qqv-empty strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary, inherit);
+}
+
+.qqv-empty span {
+  max-width: 260px;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.qqv-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin-bottom: 2px;
+  border-radius: 50%;
+  color: var(--qqv-sub);
+  background: var(--qqv-surface);
+}
+
+.qqv-list-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 28px 14px;
+  color: var(--qqv-sub);
+  text-align: center;
+}
+
+.qqv-list-empty strong {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary, inherit);
+  overflow-wrap: anywhere;
+}
+
+.qqv-list-empty span {
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+/* ------------------------------- 引导 / 错误卡片 ------------------------------- */
+.qqv-state-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 12px;
+  padding: 20px 18px;
+  overflow: auto;
+  text-align: center;
+  background: var(--qqv-surface);
+  border: 1px solid var(--qqv-border);
+  border-radius: 12px;
+}
+
+.qqv-state-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: var(--qqv-accent);
+  background: color-mix(in srgb, var(--qqv-accent) 12%, transparent);
+}
+
+.qqv-state-icon.error {
+  color: var(--qqv-danger);
+  background: color-mix(in srgb, var(--qqv-danger) 12%, transparent);
+}
+
+.qqv-state-card h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.qqv-state-desc {
+  margin: 0;
+  max-width: 340px;
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--qqv-sub);
+  overflow-wrap: anywhere;
+}
+
+/* [修复]: 密钥提取失败原因单独成段，用错误色区分于普通说明。 */
+.qqv-state-error {
+  margin: 0;
+  max-width: 340px;
+  font-size: 11px;
+  line-height: 1.65;
+  color: #c94f4f;
+  overflow-wrap: anywhere;
+}
+
+.qqv-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  margin: 2px 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+
+.qqv-steps li {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+}
+
+.qqv-step-index {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--qqv-accent);
+  background: color-mix(in srgb, var(--qqv-accent) 12%, transparent);
+  border-radius: 50%;
+}
+
+.qqv-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.qqv-step-body strong {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.qqv-step-body span {
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--qqv-sub);
+}
+
+.qqv-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.qqv-state-foot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px 0 0;
+  font-size: 10px;
+  color: var(--qqv-sub);
+}
+
+/* ------------------------------- 状态栏 ------------------------------- */
+.qqv-statusbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 26px;
+  padding: 4px 12px;
+  font-size: 10px;
+  color: var(--qqv-sub);
+  border-top: 1px solid var(--qqv-border);
+}
+
+.qqv-status-label {
+  color: var(--text-primary, inherit);
+  opacity: 0.86;
+}
+
+.qqv-status-detail {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.qqv-status-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--qqv-sub);
+}
+
+.qqv-status-dot.ok {
+  background: var(--qqv-ok);
+}
+
+.qqv-status-dot.busy {
+  background: var(--qqv-accent);
+  animation: qqv-pulse 1.4s ease-in-out infinite;
+}
+
+.qqv-status-dot.error {
+  background: var(--qqv-danger);
+}
+
+/* ------------------------------- 弹窗 ------------------------------- */
+.qqv-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.32);
+  animation: qqv-fade-in 0.14s ease-out;
+}
+
+.qqv-dialog {
+  width: 100%;
+  max-width: 380px;
+  max-height: 100%;
+  overflow: auto;
+  padding: 14px;
+  background: var(--bg-surface, var(--bg-elevated, #1f1f22));
+  border: 1px solid var(--qqv-border);
+  border-radius: 10px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+  animation: qqv-dialog-in 0.16s ease-out;
+}
+
+.qqv-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.qqv-dialog-head h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.qqv-dialog-intro {
+  margin: 0 0 12px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--qqv-sub);
+}
+
+.qqv-dialog-note {
+  margin: 10px 0 0;
+  font-size: 10px;
+  line-height: 1.6;
+  color: var(--qqv-sub);
+}
+
+.qqv-field {
+  margin-bottom: 11px;
+}
+
+.qqv-field label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--qqv-sub);
+}
+
+.qqv-field .qqv-input {
+  padding-left: 9px;
+  padding-right: 9px;
+}
+
+.qqv-field-hint {
+  margin-top: 3px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--qqv-sub);
+}
+
+.qqv-field-hint.error {
+  color: var(--qqv-danger);
+}
+
+/* [UX优化]: 用系统开关语义承载布尔设置，点击热区覆盖整行。 */
+.qqv-switch {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 4px 0 2px;
+  padding: 9px 10px;
+  border: 1px solid var(--qqv-border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.qqv-switch:hover {
+  background: var(--qqv-hover);
+}
+
+.qqv-switch input {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.qqv-switch-track {
+  flex: none;
+  position: relative;
+  width: 30px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--qqv-sub) 35%, transparent);
+  transition: background 0.16s ease;
+}
+
+.qqv-switch-track span {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  transition: transform 0.16s ease;
+}
+
+.qqv-switch input:checked + .qqv-switch-track {
+  background: var(--qqv-accent);
+}
+
+.qqv-switch input:checked + .qqv-switch-track span {
+  transform: translateX(12px);
+}
+
+.qqv-switch input:focus-visible + .qqv-switch-track {
+  outline: 2px solid var(--qqv-accent);
+  outline-offset: 2px;
+}
+
+.qqv-switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.qqv-switch-text strong {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.qqv-switch-text span {
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--qqv-sub);
+}
+
+.qqv-risk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.qqv-risk-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--qqv-sub);
+}
+
+.qqv-risk-list .qqv-icon {
+  margin-top: 2px;
+  color: var(--qqv-danger);
+}
+
+.qqv-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.qqv-error {
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--qqv-danger);
+  background: color-mix(in srgb, var(--qqv-danger) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--qqv-danger) 35%, transparent);
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------- 轻提示 ------------------------------- */
+.qqv-toast {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 52px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 9px;
+  font-size: 11px;
+  color: var(--text-primary, inherit);
+  background: var(--bg-surface, var(--bg-elevated, #1f1f22));
+  border: 1px solid var(--qqv-border);
+  border-radius: 9px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+  animation: qqv-toast-in 0.16s ease-out;
+}
+
+.qqv-toast.ok {
+  border-color: color-mix(in srgb, var(--qqv-ok) 45%, transparent);
+}
+
+.qqv-toast.ok > .qqv-icon {
+  color: var(--qqv-ok);
+}
+
+.qqv-toast.error {
+  border-color: color-mix(in srgb, var(--qqv-danger) 45%, transparent);
+}
+
+.qqv-toast.error > .qqv-icon {
+  color: var(--qqv-danger);
+}
+
+.qqv-toast.info > .qqv-icon {
+  color: var(--qqv-accent);
+}
+
+.qqv-toast-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.qqv-toast-action {
+  flex: none;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--qqv-accent);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--qqv-accent) 40%, transparent);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.qqv-toast-action:hover {
+  background: color-mix(in srgb, var(--qqv-accent) 12%, transparent);
+}
+
+.qqv-toast-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: var(--qqv-sub);
+  background: transparent;
+  border: none;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.qqv-toast-close:hover {
+  color: var(--text-primary, inherit);
+  background: var(--qqv-hover);
+}
+
+/* ------------------------------- 骨架屏 ------------------------------- */
+.qqv-skeleton-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.qqv-skel-conv {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 9px;
+  min-height: 46px;
+}
+
+.qqv-skel-avatar {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--qqv-surface);
+  animation: qqv-breathe 1.4s ease-in-out infinite;
+}
+
+.qqv-skel-lines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.qqv-skel-line {
+  display: block;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--qqv-surface);
+  animation: qqv-breathe 1.4s ease-in-out infinite;
+}
+
+.qqv-skel-line.short {
+  height: 6px;
+  opacity: 0.72;
+}
+
+.qqv-skeleton-msgs {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.qqv-skel-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 62%;
+}
+
+.qqv-skel-msg.mine {
+  align-self: flex-end;
+}
+
+/* ------------------------------- 动效 ------------------------------- */
+@keyframes qqv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes qqv-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes qqv-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@keyframes qqv-indeterminate {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+@keyframes qqv-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes qqv-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes qqv-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* [UX优化]: 尊重系统「减少动态效果」设置，避免前庭敏感用户不适。 */
+@media (prefers-reduced-motion: reduce) {
+  .qqv-panel *,
+  .qqv-panel *::before,
+  .qqv-panel *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* 窄面板适配：压缩侧栏与内边距，保证消息区仍有可读宽度。 */
+@media (max-width: 560px) {
+  .qqv-head {
+    padding: 10px 10px 6px;
+  }
+
+  .qqv-toolbar {
+    padding: 4px 10px 8px;
+  }
+
+  .qqv-sidebar {
+    width: 42%;
+    min-width: 128px;
+  }
+
+  .qqv-conv {
+    padding: 6px 7px;
+  }
+
+  .qqv-thread-head,
+  .qqv-messages,
+  .qqv-statusbar {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .qqv-state-card {
+    margin: 10px;
+    padding: 16px 13px;
+  }
+
+  .qqv-btn {
+    padding: 0 9px;
+  }
+}
+
+/* 滚动条：细、低对比，避免抢走内容注意力。 */
+.qqv-conv-scroll::-webkit-scrollbar,
+.qqv-messages::-webkit-scrollbar,
+.qqv-dialog::-webkit-scrollbar,
+.qqv-state-card::-webkit-scrollbar {
+  width: 8px;
+}
+
+.qqv-conv-scroll::-webkit-scrollbar-thumb,
+.qqv-messages::-webkit-scrollbar-thumb,
+.qqv-dialog::-webkit-scrollbar-thumb,
+.qqv-state-card::-webkit-scrollbar-thumb {
+  min-height: 36px;
+  background: color-mix(in srgb, var(--qqv-sub) 28%, transparent);
+  border-radius: 999px;
+}
+
+.qqv-conv-scroll::-webkit-scrollbar-track,
+.qqv-messages::-webkit-scrollbar-track,
+.qqv-dialog::-webkit-scrollbar-track,
+.qqv-state-card::-webkit-scrollbar-track {
+  background: transparent;
+}

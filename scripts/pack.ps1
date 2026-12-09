@@ -62,9 +62,11 @@ if (Test-Path -LiteralPath $zipPath) {
 # 工程化插件的开发文件不进发布包；发布产物以 plugin.json 的 entry 为准，缺产物时直接失败。
 # 排除规则按相对路径逐段判断：node_modules/test 等目录可能出现在任意层级，
 # 不能只过滤插件根的直接子项（Compress-Archive 会递归展开传入的目录）。
-$excludeDirNames = @("node_modules", "test", "tests", "__tests__")
+$excludeDirNames = @("node_modules", "test", "tests", "__tests__", "__pycache__")
 $excludeRootNames = @("src")
 $excludeRootFileNames = @("build.mjs", "package.json", "package-lock.json")
+# Python 字节码文件即使散落在 __pycache__ 之外也不进包
+$excludeFileExtensions = @(".pyc", ".pyo")
 
 # 递归收集待打包文件，并在进入排除目录前剪枝；隐藏/系统项与点文件一律跳过。
 function Get-PackFiles {
@@ -72,7 +74,8 @@ function Get-PackFiles {
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string[]]$ExcludeDirs,
     [Parameter(Mandatory = $true)][string[]]$ExcludeRootDirs,
-    [Parameter(Mandatory = $true)][string[]]$ExcludeRootFiles
+    [Parameter(Mandatory = $true)][string[]]$ExcludeRootFiles,
+    [Parameter(Mandatory = $true)][string[]]$ExcludeFileExtensions
   )
   $stack = New-Object System.Collections.Stack
   $stack.Push($Root)
@@ -91,6 +94,7 @@ function Get-PackFiles {
         continue
       }
       if ($currentDir -eq $Root -and $ExcludeRootFiles -contains $child.Name) { continue }
+      if ($ExcludeFileExtensions -contains $child.Extension.ToLowerInvariant()) { continue }
       $child
     }
   }
@@ -104,7 +108,7 @@ if (-not (Test-Path -LiteralPath $entryPath)) {
 }
 
 $pluginRoot = [System.IO.Path]::GetFullPath($pluginDir).TrimEnd([char[]]@('\', '/'))
-$packFiles = @(Get-PackFiles -Root $pluginRoot -ExcludeDirs $excludeDirNames -ExcludeRootDirs $excludeRootNames -ExcludeRootFiles $excludeRootFileNames)
+$packFiles = @(Get-PackFiles -Root $pluginRoot -ExcludeDirs $excludeDirNames -ExcludeRootDirs $excludeRootNames -ExcludeRootFiles $excludeRootFileNames -ExcludeFileExtensions $excludeFileExtensions)
 if ($packFiles.Count -eq 0) {
   throw "插件目录没有可打包的内容：$pluginDir"
 }
@@ -179,6 +183,7 @@ $forbiddenEntries = @($zipEntries | Where-Object {
     $segments = @($_ -split "/")
     $leaf = $segments[$segments.Count - 1]
     (@($segments | Where-Object { $excludeDirNames -contains $_ }).Count -gt 0) -or
+    ($excludeFileExtensions -contains [System.IO.Path]::GetExtension($leaf).ToLowerInvariant()) -or
     ($segments.Count -gt 1 -and $excludeRootNames -contains $segments[0]) -or
     ($segments.Count -eq 1 -and $excludeRootFileNames -contains $leaf)
   })
