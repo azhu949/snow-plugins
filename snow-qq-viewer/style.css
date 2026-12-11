@@ -13,10 +13,19 @@
   --qqv-border: var(--border-color, rgba(128, 134, 146, 0.28));
   --qqv-hover: var(--bg-hover, rgba(128, 134, 146, 0.14));
   --qqv-accent: var(--accent-blue, #4f8cff);
-  --qqv-surface: var(--bg-elevated, rgba(128, 134, 146, 0.08));
+  --qqv-surface: var(--bg-tertiary, rgba(128, 134, 146, 0.08));
   --qqv-danger: var(--accent-red, #e5484d);
   --qqv-ok: var(--accent-green, #2f9e44);
   --qqv-radius: 8px;
+  /* [修复]: 浮层（搜索下拉/对话框/toast/灯箱按钮）必须使用宿主真实存在的主题 token。
+     宿主 tokens.css 从未定义 --bg-elevated/--bg-surface，旧兜底是写死的深色，
+     浅色主题下浮层全是黑底。优先用宿主的 --tooltip-bg（=surface-island-strong，
+     预设皮肤同样覆盖），再按 html[data-theme] 提供深浅两套兜底。 */
+  --qqv-pop: var(--tooltip-bg, var(--surface-island-strong, #ffffff));
+}
+
+html[data-theme="dark"] .qqv-panel {
+  --qqv-pop: var(--tooltip-bg, var(--surface-island-strong, rgba(24, 26, 31, 0.98)));
 }
 
 .qqv-panel *,
@@ -269,7 +278,7 @@
   max-height: 268px;
   overflow-y: auto;
   padding: 4px;
-  background: var(--bg-elevated, rgba(24, 26, 31, 0.98));
+  background: var(--qqv-pop);
   border: 1px solid var(--qqv-border);
   border-radius: 10px;
   box-shadow: 0 14px 30px rgba(0, 0, 0, 0.22);
@@ -974,7 +983,7 @@
   top: 2px;
   right: 2px;
   color: var(--text-primary, inherit);
-  background: var(--bg-surface, var(--bg-elevated, #1f1f22));
+  background: var(--qqv-pop);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
 }
 
@@ -1037,7 +1046,7 @@
   padding: 0 11px;
   font-size: 11px;
   color: var(--qqv-accent);
-  background: var(--bg-surface, var(--bg-elevated, #1f1f22));
+  background: var(--qqv-pop);
   border: 1px solid color-mix(in srgb, var(--qqv-accent) 40%, transparent);
   border-radius: 999px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
@@ -1294,7 +1303,7 @@
   max-height: 100%;
   overflow: auto;
   padding: 14px;
-  background: var(--bg-surface, var(--bg-elevated, #1f1f22));
+  background: var(--qqv-pop);
   border: 1px solid var(--qqv-border);
   border-radius: 10px;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
@@ -1465,6 +1474,15 @@
   margin-top: 14px;
 }
 
+/* [macOS 支持]: 设置对话框内手动密钥行的内联操作按钮，靠左而非靠右。 */
+.qqv-actions-inline {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 .qqv-error {
   padding: 8px 10px;
   font-size: 11px;
@@ -1489,7 +1507,7 @@
   padding: 8px 9px;
   font-size: 11px;
   color: var(--text-primary, inherit);
-  background: var(--bg-surface, var(--bg-elevated, #1f1f22));
+  background: var(--qqv-pop);
   border: 1px solid var(--qqv-border);
   border-radius: 9px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);

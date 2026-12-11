@@ -12,6 +12,15 @@
   - `sidecar/qqnt_extract_self_messages.py`：Protobuf 文本提取的参考实现；本插件的 `sidecar/sync.py` 移植了其递归解析思路，但改为读取所有会话与全部消息，不再只筛选本人发送的消息。
 - 说明：上游 README 明确提示该工具仅用于自己的账号与设备，并警告调试附加 QQ 可能被安全组件拦截、可能影响聊天记录。本插件同样只在本机只读使用。
 
+## qq-cli（macOS 方案参考）
+
+- 仓库：https://github.com/dxfxbfg/qq-cli
+- 作者：dxfxbfg
+- 许可证：MIT
+- 复用思路与代码：
+  - `sidecar/qqnt_macos_export.py`：Mach-O（fat/arm64）静态定位 `nt_sqlite3_key_v2` 的 ADRP+ADD 指令对、lldb 以调试方式启动 QQ、从 x2/x3 寄存器抓取密钥、跳过 `login.db` 固定 key 的实现，参考并移植自该项目的 `find_key_func.py`、`precise_locate.py` 与 `getkey_helper.py`。
+- 说明：该实现只支持 macOS（Apple Silicon）。上游同样要求“只处理使用者本人设备上、本人账号的数据”，并提示提取密钥需要临时调整 macOS SIP 的调试保护。
+
 ## SQLCipher CLI（Windows x64 构建）
 
 - 构建来源：https://github.com/ShintoKosei/sqlcipher-windows-builds

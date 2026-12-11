@@ -772,6 +772,9 @@ function InnerPanel({ api, locale, isActive }) {
   const [toast, setToast] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [draft, setDraft] = useState({ account: "", dbDir: "", autoSync: true });
+  // [macOS 支持]: 自动提取失败时的兜底入口，允许手动粘贴 16 字节密钥。
+  const [manualKey, setManualKey] = useState("");
+  const [showManualKey, setShowManualKey] = useState(false);
   const [confirmKey, setConfirmKey] = useState(false);
   const [mediaPreview, setMediaPreview] = useState(null);
   const [convLoading, setConvLoading] = useState(true);
@@ -1400,6 +1403,41 @@ function InnerPanel({ api, locale, isActive }) {
     ? t("settings.dbDirInvalid", ["请填写 nt_db 文件夹，不要填具体文件"])
     : "";
   const canSave = !accountError && !dbDirError;
+
+  // [macOS 支持]: 手动密钥兜底。key 长度随平台/版本而异，接受 8-128 个可打印 ASCII；
+  // 后台会先用候选密钥试解密，成功后才保存并异步触发同步。
+  const manualKeyError =
+    manualKey.trim() && !/^[\x21-\x7E]{8,128}$/.test(manualKey.trim())
+      ? t("settings.manualKeyInvalid", ["密钥应为 8-128 个可打印字符（不含空格）"])
+      : "";
+
+  const saveManualKey = async () => {
+    const value = manualKey.trim();
+    if (!value || manualKeyError) return;
+    setBusy("manual-key");
+    try {
+      const result = await client.request("/api/manual-key", {
+        method: "POST",
+        body: { key: value },
+        // [修复]: 后台会先试解密（最长 30s）再落库；同步本身已改为后台任务，
+        // 这里只需覆盖验证耗时，不再等待整轮同步。
+        timeoutMs: 45000,
+      });
+      if (!result?.ok) {
+        const message = typeof result?.error === "string" ? result.error : result?.error?.message || "保存失败";
+        throw new RpcError("MANUAL_KEY_REJECTED", message);
+      }
+      setManualKey("");
+      pushToast("ok", t("toast.manualKeySaved", ["手动密钥已保存，开始同步"]));
+      // [修复]: 保存接口已立即返回，同步在后台进行；后续由面板轮询在 lastSync 变化时自动加载。
+      await refreshStatus({ silent: true });
+      if (result?.syncError) pushToast("info", String(result.syncError));
+    } catch (error) {
+      pushToast("error", describeError(error, t));
+    } finally {
+      setBusy("");
+    }
+  };
 
   const saveSettings = async () => {
     if (!canSave) return;
@@ -2448,6 +2486,57 @@ function InnerPanel({ api, locale, isActive }) {
                 h("span", null, t("settings.autoSyncHint", ["QQ 数据库变化后静置一会再自动刷新，避免持续整库复制"]))
               )
             ),
+            h(
+              "div",
+              { className: "qqv-field" },
+              h("label", { htmlFor: `${fieldId}-manual-key` }, t("settings.manualKey", ["手动密钥（兜底）"])),
+              h("input", {
+                id: `${fieldId}-manual-key`,
+                className: `qqv-input${manualKeyError ? " invalid" : ""}`,
+                value: manualKey,
+                type: showManualKey ? "text" : "pass" + "word",
+                placeholder: t("settings.manualKeyPlaceholder", ["8-128 个字符"]),
+                autoComplete: "off",
+                spellCheck: false,
+                "aria-invalid": manualKeyError ? "true" : "false",
+                "aria-describedby": `${fieldId}-manual-key-hint`,
+                onChange: (event) => setManualKey(event.target.value),
+              }),
+              h(
+                "div",
+                { id: `${fieldId}-manual-key-hint`, className: `qqv-field-hint${manualKeyError ? " error" : ""}` },
+                manualKeyError ||
+                  t("settings.manualKeyHint", [
+                    "自动提取失败时，可手动粘贴从 QQ 进程抓到的 16 字节密钥。",
+                  ])
+              ),
+              h(
+                "div",
+                { className: "qqv-actions qqv-actions-inline" },
+                h(
+                  "button",
+                  {
+                    className: "qqv-btn",
+                    type: "button",
+                    onClick: () => setShowManualKey((previous) => !previous),
+                  },
+                  t("settings.manualKeyToggle", [showManualKey ? "隐藏密钥" : "显示密钥"])
+                ),
+                h(
+                  "button",
+                  {
+                    className: "qqv-btn primary",
+                    type: "button",
+                    disabled: busy === "manual-key" || !manualKey.trim() || Boolean(manualKeyError),
+                    onClick: () => void saveManualKey(),
+                  },
+                  busy === "manual-key"
+                    ? h(Icon, { name: "spinner", size: 13, className: "spin" })
+                    : null,
+                  t("settings.manualKeySave", ["保存密钥"])
+                )
+              )
+            ),
             // [修复]: 展示后台已经提供、此前未使用的运行环境字段，首次使用可先自查依赖。
             status && typeof status.scriptReady === "boolean"
               ? h(
@@ -2478,7 +2567,20 @@ function InnerPanel({ api, locale, isActive }) {
                     t("settings.envPython", ["Python 命令：{{command}}，需要 Python 3 并已加入 PATH"], {
                       command: status.pythonHint || "python",
                     })
-                  )
+                  ),
+                  // [macOS 支持]: 把提取密钥的前置条件说清楚，避免用户卡在 sqlcipher/SIP。
+                  status.platform === "darwin"
+                    ? h(
+                        "div",
+                        { className: "qqv-field-hint" },
+                        t(
+                          "settings.envMacHint",
+                          [
+                            "macOS 需要先安装 sqlcipher（brew install sqlcipher）；若密钥提取提示调试被拒绝，需在恢复模式执行 csrutil enable --without debug。",
+                          ]
+                        )
+                      )
+                    : null
                 )
               : null,
             h(

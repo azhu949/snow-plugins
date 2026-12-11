@@ -8,6 +8,7 @@ import { access, mkdir, readdir, readFile, rm, stat, unlink, writeFile } from "n
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { platform as nodePlatform } from "node:process";
 
 const HOST = "127.0.0.1";
 const PORT_FIRST = 37301;
@@ -22,7 +23,13 @@ const SYNC_TIMEOUT_MS = 180000;
 // [修复]: 单会话同步最多翻 10 批、每批重启一次 sqlcipher，180s 容易被 taskkill 强杀；
 // 仅单会话同步放宽到 5 分钟，全量同步保持原预算。
 const CONVERSATION_SYNC_TIMEOUT_MS = 300000;
-const KEY_TIMEOUT_MS = 240000;
+// [修复]: 脚本内部等待（模块 120s + 断点 330s）与 lldb 超时都从同一预算派生，
+// 后台只在内部超时后再留出清理时间，避免 240s 先 SIGKILL 导致 finally 不执行。
+const KEY_WAIT_SECONDS = 450;
+const KEY_LLDB_GRACE_SECONDS = 20;
+const KEY_CLEANUP_GRACE_SECONDS = 30;
+const KEY_SCRIPT_TIMEOUT_SECONDS = KEY_WAIT_SECONDS + KEY_LLDB_GRACE_SECONDS;
+const KEY_TIMEOUT_MS = (KEY_SCRIPT_TIMEOUT_SECONDS + KEY_CLEANUP_GRACE_SECONDS) * 1000;
 const POLL_INTERVAL_MS = 8000;
 // [修复]: 自动同步改为"数据库静置 + 最小间隔"双重门限。此前每 8s 只要 nt_msg.db
 // 的 mtime 变化就触发同步，而单次同步会把 1GB 级主库与 WAL 整份复制到插件数据目录，
@@ -85,6 +92,44 @@ const fileExists = async (path) => {
 
 const json = (value) => JSON.stringify(value ?? null);
 
+// [macOS 支持]: Windows 检查 bundled sqlcipher.exe 是否存在；macOS 是用户用 brew
+// 安装的命令。宿主为 GUI 进程，PATH 往往不含 /opt/homebrew/bin，因此显式尝试常见
+// 路径，并对结果做 30s 缓存，避免状态轮询反复探测。
+const SQLCIPHER_CANDIDATES = [
+  "/opt/homebrew/bin/sqlcipher",
+  "/usr/local/bin/sqlcipher",
+  "/opt/local/bin/sqlcipher",
+];
+const SQLCIPHER_PROBE_TTL_MS = 30000;
+let sqlcipherProbe = { at: 0, path: "" };
+
+const resolveSqlcipherPath = async () => {
+  if (nodePlatform !== "darwin") return "";
+  const now = Date.now();
+  if (now - sqlcipherProbe.at < SQLCIPHER_PROBE_TTL_MS) return sqlcipherProbe.path;
+  const candidates = [];
+  const envValue = String(process.env.SQLCIPHER || "").trim();
+  if (envValue) candidates.push(envValue);
+  for (const dir of String(process.env.PATH || "").split(":")) {
+    if (dir) candidates.push(join(dir, "sqlcipher"));
+  }
+  candidates.push(...SQLCIPHER_CANDIDATES);
+  let found = "";
+  for (const candidate of candidates) {
+    if (await fileExists(candidate)) {
+      found = candidate;
+      break;
+    }
+  }
+  sqlcipherProbe = { at: now, path: found };
+  return found;
+};
+
+const checkSqlcipherReady = async (sqlcipherPath) => {
+  if (nodePlatform === "darwin") return Boolean(await resolveSqlcipherPath());
+  return fileExists(sqlcipherPath);
+};
+
 const sendJson = (res, status, payload) => {
   const body = json(payload);
   res.writeHead(status, {
@@ -127,12 +172,20 @@ const safeEqual = (left, right) => {
   }
 };
 
-// [修复]: Windows 下 child.kill() 只结束直接子进程，sidecar 派生的 sqlcipher.exe 会残留并
-// 占用临时数据库。超时或取消时按进程树结束，避免下次同步清理目录失败。
+// [修复]: 结束子进程时按进程树处理。Windows 用 taskkill /T /F；
+// POSIX（macOS）子进程可能再派生 QQ/sqlcipher，用 setpgid 建进程组后整组结束。
 const killProcessTree = (proc) => {
   if (!proc) return;
   try {
-    if (process.platform === "win32" && proc.pid) {
+    if (proc.pid && nodePlatform !== "win32") {
+      try {
+        process.kill(-proc.pid, "SIGKILL");
+        return;
+      } catch {
+        // 进程组可能已解散，退回结束直接子进程。
+      }
+    }
+    if (proc.pid && nodePlatform === "win32") {
       const killer = spawn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], {
         windowsHide: true,
         stdio: "ignore",
@@ -157,7 +210,7 @@ const describeSpawnError = (error, command) => {
   const code = String(error?.code || "");
   const name = String(command || "python");
   const messages = {
-    ENOENT: `未检测到 Python 3：系统找不到命令「${name}」。请安装 Python 3 并勾选加入 PATH，或用环境变量 QQ_VIEW_PYTHON 指定 python.exe 的完整路径。`,
+    ENOENT: `未检测到 Python 3：系统找不到命令「${name}」。请安装 Python 3 并勾选加入 PATH，或用环境变量 QQ_VIEW_PYTHON 指定 python${nodePlatform === "win32" ? "" : "3"} 的完整路径。`,
     EACCES: `无法运行「${name}」：权限被拒绝。请检查安全软件是否拦截，或用环境变量 QQ_VIEW_PYTHON 指定可执行的 Python 3。`,
     EPERM: `无法运行「${name}」：操作不被允许。请检查安全软件是否拦截，或用环境变量 QQ_VIEW_PYTHON 指定可执行的 Python 3。`,
   };
@@ -174,6 +227,7 @@ const runProcess = (command, args, { env = {}, timeoutMs = SYNC_TIMEOUT_MS, sign
       child = spawn(command, args, {
         cwd: moduleDir,
         windowsHide: true,
+        detached: nodePlatform !== "win32",
         env: { ...process.env, ...env },
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -233,6 +287,11 @@ const parseLastJsonLine = (text) => {
 
 const defaultDbRoots = () => {
   const home = homedir();
+  // [macOS 支持]: QQ NT 的数据固定在 ~/Library/Application Support/QQ 下，
+  // 账号目录是 nt_qq_<hash>，与 Windows 的 Tencent Files 布局完全不同。
+  if (nodePlatform === "darwin") {
+    return [join(home, "Library", "Application Support", "QQ")];
+  }
   const roots = [
     join(home, "Documents", "Tencent Files"),
     join(process.env.PUBLIC || "C:\\Users\\Public", "Documents", "Tencent Files"),
@@ -322,9 +381,32 @@ export async function start(ctx) {
   const viewPath = join(dataDir, "qq_view.json");
   const settingsPath = join(dataDir, "settings-backup.json");
   const keySummaryDir = join(dataDir, "key-export");
+  // [修复]: 上次提取被强杀时 lldb 中间文件会留在 key-export，同样按 10 分钟门限回收。
+  for (const name of ["macos_key.json", "lldb_hook.py", "lldb-key.log"]) {
+    const staleFile = join(keySummaryDir, name);
+    try {
+      const info = await stat(staleFile);
+      if (Date.now() - info.mtimeMs < 10 * 60 * 1000) continue;
+      await unlink(staleFile);
+    } catch {
+      // 不存在、被占用或权限不足都跳过。
+    }
+  }
   const syncScript = join(ctx.installPath || moduleDir, "sidecar", "sync.py");
-  const keyScript = join(ctx.installPath || moduleDir, "sidecar", "qqnt_windows_export.py");
-  const sqlcipherPath = join(ctx.installPath || moduleDir, "sidecar", "sqlcipher", "sqlcipher.exe");
+  // [macOS 支持]: 密钥提取脚本按平台选择。Windows 走 Win32 调试器，
+  // macOS 走 lldb + Mach-O 静态分析（Apple Silicon）。
+  const keyScript =
+    nodePlatform === "darwin"
+      ? join(ctx.installPath || moduleDir, "sidecar", "qqnt_macos_export.py")
+      : join(ctx.installPath || moduleDir, "sidecar", "qqnt_windows_export.py");
+  // [macOS 支持]: Windows 用插件自带的 sqlcipher.exe；macOS 用探测到的绝对路径
+  // （brew 目录通常不在 GUI 进程 PATH 中），探测不到时退回命令名交给 sync.py 再解析。
+  const sqlcipherPath =
+    nodePlatform === "darwin" ? "" : join(ctx.installPath || moduleDir, "sidecar", "sqlcipher", "sqlcipher.exe");
+  const sqlcipherArg = async () =>
+    nodePlatform === "darwin" ? (await resolveSqlcipherPath()) || "sqlcipher" : sqlcipherPath;
+  // [macOS 支持]: macOS 的 python 命令是 python3。
+  const pythonCommand = () => process.env.QQ_VIEW_PYTHON || (nodePlatform === "win32" ? "python" : "python3");
 
   let settings = defaultSettings();
   try {
@@ -410,11 +492,71 @@ export async function start(ctx) {
   const readKey = async () => {
     try {
       const value = await ctx.secrets.get(KEY_SECRET_NAME);
-      return typeof value === "string" && value.length === 16 ? value : "";
+      // [macOS 支持]: key 长度随平台/版本而异，不再假设 16 字节；
+      // 是否真的可用由 SQLCipher 解密结果决定。
+      return typeof value === "string" && value.trim() ? value : "";
     } catch (error) {
       tag(`读取密钥失败：${error?.message || error}`);
       return "";
     }
+  };
+
+  // [macOS 支持]: 手动密钥兜底入口。接受 8-128 个可打印 ASCII（不含空格），
+  // 平台/版本的 key 长度不一致，是否可用由 SQLCipher 解密结果决定。
+  const isManualKeyValue = (value) =>
+    typeof value === "string" && /^[\x21-\x7e]{8,128}$/.test(value);
+
+  // [修复]: 先用候选密钥试解密当前库，成功后才写入 ctx.secrets，避免误粘贴覆盖可用密钥。
+  const verifyManualKey = async (value, dbDir) => {
+    const result = await runProcess(
+      pythonCommand(),
+      [
+        syncScript,
+        "--verify-key",
+        "--outdir",
+        keySummaryDir,
+        "--db-dir",
+        dbDir,
+        "--sqlcipher",
+        await sqlcipherArg(),
+      ],
+      {
+        env: { QQ_VIEW_KEY: value },
+        timeoutMs: 30000,
+        signal: ctx.signal,
+        onSpawn: trackChild,
+      }
+    );
+    const payload = parseLastJsonLine(result.stdout);
+    if (result.code === 0 && payload?.ok) return { ok: true };
+    return { ok: false, error: payload?.error || result.stderr.trim() || "密钥验证失败" };
+  };
+
+  const saveManualKey = async (body) => {
+    const value = typeof body?.key === "string" ? body.key.trim() : "";
+    if (!isManualKeyValue(value)) {
+      return { ok: false, error: { code: "MANUAL_KEY_INVALID", message: "密钥应为 8-128 个可打印字符（不含空格）" } };
+    }
+    const dbDir = await guessDbDir(settings);
+    if (!dbDir) {
+      return { ok: false, error: { code: "DB_MISSING", message: "未找到 nt_msg.db，请先填写 QQ 数据目录" } };
+    }
+    const verified = await verifyManualKey(value, dbDir);
+    if (!verified.ok) {
+      return {
+        ok: false,
+        error: { code: "MANUAL_KEY_REJECTED", message: `密钥无法解密当前数据库，已保留原密钥：${verified.error}` },
+      };
+    }
+    try {
+      await ctx.secrets.set(KEY_SECRET_NAME, value);
+    } catch (error) {
+      return { ok: false, error: { code: "MANUAL_KEY_SAVE_FAILED", message: `保存密钥失败：${error?.message || error}` } };
+    }
+    tag("已保存手动密钥，开始同步");
+    // [修复]: 保存成功立即返回，同步交给后台任务，面板改为轮询 /api/status。
+    const started = await startSync();
+    return { ok: true, saved: true, started: started?.ok === true, syncError: started?.ok ? "" : started?.error };
   };
 
   const statusPayload = async () => {
@@ -435,8 +577,10 @@ export async function start(ctx) {
       generatedAt: view?.generatedAt ?? null,
       lastConversationSync,
       scriptReady: await fileExists(syncScript),
-      sqlcipherReady: await fileExists(sqlcipherPath),
-      pythonHint: process.env.QQ_VIEW_PYTHON || "python",
+      sqlcipherReady: await checkSqlcipherReady(sqlcipherPath),
+      pythonHint: pythonCommand(),
+      // [macOS 支持]: 面板据此显示对应的前置条件提示（brew / SIP）。
+      platform: nodePlatform,
     };
   };
 
@@ -496,9 +640,9 @@ export async function start(ctx) {
         "--db-dir",
         dbDir,
         "--sqlcipher",
-        sqlcipherPath,
+        await sqlcipherArg(),
       ];
-      const python = process.env.QQ_VIEW_PYTHON || "python";
+      const python = pythonCommand();
       const result = await runProcess(python, args, {
         env: { QQ_VIEW_KEY: key },
         timeoutMs: SYNC_TIMEOUT_MS,
@@ -564,7 +708,8 @@ export async function start(ctx) {
       return { ok: false, error: lastError };
     }
     const targetAccount = String(account || settings.account || "").trim();
-    if (!targetAccount) {
+    // [macOS 支持]: macOS 的账号目录是 nt_qq_<hash>，账号只用于日志，不再强制要求。
+    if (!targetAccount && nodePlatform !== "darwin") {
       lastError = "请先在设置里填写 QQ 号";
       lastKeyError = lastError;
       lastKeyErrorAt = new Date().toISOString();
@@ -580,7 +725,7 @@ export async function start(ctx) {
       } catch {
         // 旧摘要不存在。
       }
-      const python = process.env.QQ_VIEW_PYTHON || "python";
+      const python = pythonCommand();
       const result = await runProcess(
         python,
         [
@@ -594,6 +739,8 @@ export async function start(ctx) {
           "--no-decrypt",
           "--no-extract",
           "--keep-qq-after-key",
+          // [修复]: 只在 macOS 传预算，Windows 脚本保持自己的 180s 默认值。
+          ...(nodePlatform === "darwin" ? ["--timeout", String(KEY_SCRIPT_TIMEOUT_SECONDS)] : []),
         ],
         {
           timeoutMs: KEY_TIMEOUT_MS,
@@ -604,8 +751,10 @@ export async function start(ctx) {
       // [修复]: 密钥只经 sidecar 的 stdout 单次传出；摘要文件不再承载明文密钥。
       const payload = parseLastJsonLine(result.stdout);
       const key = typeof payload?.key === "string" ? payload.key : "";
-      if (key.length !== 16) {
-        lastError = payload?.error || "没有从 QQ 进程中捕获到 16 字节密钥";
+      // [macOS 支持]: key 长度随平台/版本而异，这里只做形态校验；
+      // 真实可用性由随后的 SQLCipher 解密结果验证。
+      if (!key || key.length < 8 || key.length > 128) {
+        lastError = payload?.error || "没有从 QQ 进程中捕获到数据库密钥";
         lastKeyError = lastError;
         lastKeyErrorAt = new Date().toISOString();
         state = "error";
@@ -624,8 +773,12 @@ export async function start(ctx) {
       tag(`提取密钥失败：${lastError}`);
       return { ok: false, error: lastError };
     } finally {
-      // [修复]: 成功、失败与异常路径都删除摘要文件，避免密钥或中间产物残留。
-      await unlink(summaryPath).catch(() => {});
+      // [修复]: 成功、失败与异常路径都删除摘要文件与 lldb 中间产物，避免密钥残留。
+      await Promise.all(
+        ["windows_qq_key_summary.json", "macos_key.json", "lldb_hook.py", "lldb-key.log"].map((name) =>
+          unlink(join(keySummaryDir, name)).catch(() => {})
+        )
+      );
     }
   };
 
@@ -757,7 +910,7 @@ export async function start(ctx) {
         "--db-dir",
         dbDir,
         "--sqlcipher",
-        sqlcipherPath,
+        await sqlcipherArg(),
         "--conversation",
         convId,
         "--max-messages",
@@ -765,7 +918,7 @@ export async function start(ctx) {
         "--sample",
         "20000",
       ];
-      const python = process.env.QQ_VIEW_PYTHON || "python";
+      const python = pythonCommand();
       const result = await runProcess(python, args, {
         env: { QQ_VIEW_KEY: key },
         timeoutMs: CONVERSATION_SYNC_TIMEOUT_MS,
@@ -915,14 +1068,16 @@ export async function start(ctx) {
     lastKeyErrorAt = "";
     try {
       let account = settings.account;
-      if (!account) {
+      // [macOS 支持]: nt_qq_<hash> 目录名不是 QQ 号，不能拿它反推账号；
+      // macOS 的提取脚本也不需要账号，因此这里跳过推断与强制校验。
+      if (!account && nodePlatform !== "darwin") {
         const dbDir = await guessDbDir(settings);
         if (dbDir) {
           account = basename(dirname(dirname(dbDir)));
           if (account) await persistSettings({ ...settings, account, dbDir });
         }
       }
-      if (!account) {
+      if (!account && nodePlatform !== "darwin") {
         lastError = "请先在设置里填写 QQ 号";
         return { ok: false, error: lastError };
       }
@@ -1102,6 +1257,12 @@ export async function start(ctx) {
       }
       if (req.method === "POST" && pathname === "/api/extract-key") {
         sendJson(res, 200, await startExtractKey());
+        return;
+      }
+      // [macOS 支持]: 手动密钥兜底入口。
+      if (req.method === "POST" && pathname === "/api/manual-key") {
+        const body = JSON.parse((await readBody(req)) || "{}");
+        sendJson(res, 200, await saveManualKey(body));
         return;
       }
       sendError(res, 404, "NOT_FOUND", `未知接口: ${pathname}`);

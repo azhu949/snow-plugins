@@ -1167,16 +1167,31 @@ def iso_now() -> str:
 
 
 def candidate_db_dirs(account: str) -> list[Path]:
+    """平台自适应的 nt_msg.db 候选目录。
+
+    Windows 沿用腾讯安装目录习惯；macOS 的 QQ NT 固定放在
+    ~/Library/Application Support/QQ/nt_qq_<hash>/nt_db/nt_msg.db，
+    账号目录名是哈希而非 QQ 号，因此直接枚举子目录。
+    """
     home = Path.home()
-    roots = [
-        home / "Documents" / "Tencent Files",
-        home / "Documents" / "Tencent Files" / "nt_qq",
-        Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Documents" / "Tencent Files",
-    ]
-    for drive in ("C:", "D:", "E:", "F:"):
-        roots.append(Path(f"{drive}/Program Files/Tencent/QQNT/file/Tencent Files"))
-        roots.append(Path(f"{drive}/soft/tencent/QQ/file/Tencent Files"))
-        roots.append(Path(f"{drive}/Tencent/QQ/file/Tencent Files"))
+    roots: list[Path] = []
+    if sys.platform == "darwin":
+        roots.append(home / "Library" / "Application Support" / "QQ")
+    else:
+        roots.extend(
+            [
+                home / "Documents" / "Tencent Files",
+                home / "Documents" / "Tencent Files" / "nt_qq",
+            ]
+        )
+        public = os.environ.get("PUBLIC")
+        if public:
+            roots.append(Path(public) / "Documents" / "Tencent Files")
+        for drive in ("C:", "D:", "E:", "F:"):
+            roots.append(Path(f"{drive}/Program Files/Tencent/QQNT/file/Tencent Files"))
+            roots.append(Path(f"{drive}/soft/tencent/QQ/file/Tencent Files"))
+            roots.append(Path(f"{drive}/Tencent/QQ/file/Tencent Files"))
+
     out: list[Path] = []
     for root in roots:
         try:
@@ -1730,6 +1745,55 @@ def run_sqlcipher_query(
         detail = (stderr_text or "").strip()
         raise SyncError(f"数据库查询失败，密钥可能已失效: {detail[:400]}")
     return rows
+
+
+VERIFY_SAMPLE_BYTES = 8 * 1024 * 1024
+
+
+def verify_database_key(sqlcipher: Path, db_dir: Path, key: str, work_dir: Path) -> None:
+    """用候选密钥试读库头附近的页，验证 key 是否可用。
+
+    QQ 主库有 1024 字节自定义头，SQLCipher 无法跳读，因此复制前 8 MiB 后再查询
+    sqlite_master；相比整库复制与明文导出，写入量小得多。
+    """
+    source_db = db_dir / DB_BASENAME
+    if not source_db.is_file():
+        raise SyncError(f"数据库不存在: {source_db}")
+    try:
+        total = source_db.stat().st_size - HEADER_SIZE
+    except OSError as exc:
+        raise SyncError(f"读取数据库失败（QQ 可能正占用文件）: {exc}") from exc
+    sample_size = min(VERIFY_SAMPLE_BYTES, total)
+    sample_size -= sample_size % 4096
+    if sample_size < 4096:
+        raise SyncError("数据库文件过小，无法验证密钥")
+    work_dir.mkdir(parents=True, exist_ok=True)
+    sample = work_dir / "nt_msg.verify.db"
+    try:
+        with source_db.open("rb") as src, sample.open("wb") as dst:
+            src.seek(HEADER_SIZE)
+            remaining = sample_size
+            while remaining > 0:
+                chunk = src.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                dst.write(chunk)
+                remaining -= len(chunk)
+    except OSError as exc:
+        raise SyncError(f"复制数据库失败（QQ 可能正占用文件）: {exc}") from exc
+    try:
+        try:
+            run_sqlcipher_query(sqlcipher, sample, key, "SELECT count(*) FROM sqlite_master;", timeout=30)
+        except SyncError as exc:
+            # 截断样本可能触发 malformed；无法据此判定密钥错误时交给完整同步复核。
+            if "malformed" in str(exc).lower():
+                return
+            raise
+    finally:
+        try:
+            sample.unlink()
+        except OSError:
+            pass
 
 
 def hex_int(value: str) -> int:
@@ -2492,19 +2556,39 @@ def write_sync_state(path: Path, payload: dict[str, Any]) -> None:
 
 
 def resolve_sqlcipher(preferred: str | None, script_dir: Path) -> Path:
+    """定位 SQLCipher 可执行文件。
+
+    Windows 使用插件自带的 sidecar/sqlcipher/sqlcipher.exe；
+    macOS 需要用户自行安装（brew install sqlcipher），依次尝试命令名与常见路径。
+    """
     candidates: list[Path] = []
     if preferred:
-        candidates.append(Path(preferred).expanduser())
-    candidates.append(script_dir / "sqlcipher" / "sqlcipher.exe")
+        # 允许传路径或命令名（如 macOS 下直接传 "sqlcipher"）。
+        if os.path.sep in preferred or (os.altsep and os.altsep in preferred):
+            candidates.append(Path(preferred).expanduser())
+        resolved = shutil.which(preferred)
+        if resolved:
+            candidates.append(Path(resolved))
+    if sys.platform == "win32":
+        candidates.append(script_dir / "sqlcipher" / "sqlcipher.exe")
     env_value = os.environ.get("SQLCIPHER")
     if env_value:
         candidates.append(Path(env_value).expanduser())
+    if sys.platform == "darwin":
+        # GUI 宿主的 PATH 不含 Homebrew 目录，显式尝试常见安装位置。
+        for item in ("/opt/homebrew/bin/sqlcipher", "/usr/local/bin/sqlcipher", "/opt/local/bin/sqlcipher"):
+            candidates.append(Path(item))
     for candidate in candidates:
         if candidate.is_file():
             return candidate
     found = shutil.which("sqlcipher")
     if found:
         return Path(found)
+    if sys.platform == "darwin":
+        raise SyncError(
+            "未找到 sqlcipher：macOS 请先执行「brew install sqlcipher」安装，"
+            "或用环境变量 SQLCIPHER 指定路径。"
+        )
     raise SyncError("未找到 sqlcipher.exe：请确认插件目录下的 sidecar/sqlcipher 组件完整")
 
 
@@ -2534,11 +2618,12 @@ def build_parser() -> argparse.ArgumentParser:
     # [临时诊断]: 单会话同步的 --outdir 是临时目录（同步结束会被删除），
     # 诊断文件必须另写到插件持久目录，否则永远读不到。
     parser.add_argument("--debug-out", help="诊断文件输出目录；默认与 --outdir 相同")
-    parser.add_argument("--sqlcipher", help="sqlcipher.exe 路径，默认使用插件 sidecar 内的构建")
+    parser.add_argument("--sqlcipher", help="SQLCipher 路径或命令名；默认使用插件 sidecar 内的构建（macOS 用 brew 安装的 sqlcipher）")
     parser.add_argument("--key", help="数据库密钥；优先从环境变量 QQ_VIEW_KEY 读取")
     parser.add_argument("--max-messages", type=int, default=500, help="每个会话最多保留的消息数，0 表示不限")
     parser.add_argument("--sample", type=int, default=20000, help="每个消息表按 rowid 倒序读取的样本上限")
     parser.add_argument("--conversation", help="只同步指定会话，如 g:910298558 或 c:379")
+    parser.add_argument("--verify-key", action="store_true", help="只验证密钥能否解密当前数据库，不执行同步")
     parser.add_argument(
         "--extras",
         action="store_true",
@@ -2571,6 +2656,23 @@ def main(argv: list[str] | None = None) -> int:
     debug_dir = Path(args.debug_out).expanduser() if args.debug_out else outdir
     output_path = outdir / OUTPUT_NAME
     state_path = debug_dir / SYNC_STATE_NAME
+
+    if args.verify_key:
+        # 只做候选密钥验证：不复制整库、不导出明文、不写 qq_view.json。
+        try:
+            db_dir = resolve_db_dir(args.db_dir, account)
+            sqlcipher = resolve_sqlcipher(args.sqlcipher, script_dir)
+            verify_database_key(sqlcipher, db_dir, key, work_dir)
+            print(json.dumps({"ok": True, "verified": True}, ensure_ascii=False))
+            return 0
+        except SyncError as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            return 1
+        except Exception as exc:  # noqa: BLE001 - 交给插件后台统一展示
+            print(json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False))
+            return 1
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
     try:
         db_dir = resolve_db_dir(args.db_dir, account)
