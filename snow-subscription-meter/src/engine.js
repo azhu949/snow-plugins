@@ -13,7 +13,12 @@ import {
 } from "./api.js";
 import { DEFAULT_SETTINGS, MIN_REFRESH_SEC } from "./constants.js";
 import { annotateForecast, annotateTokenForecast, recordSamples } from "./forecast.js";
-import { subscriptionUsageRange, windowStartSeconds, windowUsageRange } from "./usage.js";
+import {
+  subscriptionUsageRange,
+  windowPeriodSeconds,
+  windowStartSeconds,
+  windowUsageRange,
+} from "./usage.js";
 
 // 站点公开配置与计划列表变化很少：分别缓存 1 小时 / 5 分钟，减少每次刷新的请求数。
 const STATUS_TTL_MS = 60 * 60 * 1000;
@@ -179,13 +184,38 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
     };
   }
 
+  // token 的统计起点：窗口起点之后，站点可能提前把这个窗口的已用量清零
+  //（周窗口重置时会连带清其它窗口），token 必须跟着站点实扣的口径重新统计。
+  // 这是该站点的实测假设，不是通用规律：只有更长周期的窗口才能把短周期窗口的起点
+  // 往后带，短周期窗口不得反过来截短长周期窗口的统计区间。
+  // 判据只看当前快照：多个窗口的已用量完全相等时（含同步清零后的 0），
+  // 它们的实扣起点相同，取其中最晚的长周期窗口起点。
+  // 不用采样历史里的回退时刻：并发刷新或接口抖动也会让 used 短暂变小，会把统计截短。
+  function tokenRangeStartMs(active, window) {
+    let start = windowStartSeconds(window) * 1000;
+    const used = Number(window.used);
+    const period = windowPeriodSeconds(window);
+    if (!Number.isFinite(used) || used < 0 || !(period > 0)) return start;
+    // 已用量相等（含 0）且来源窗口周期更长时，说明本窗口可能在来源窗口重置时
+    // 被同步清零，起点应后移到该重置时刻，避免把清零前的消耗算进来。
+    for (const other of Array.isArray(active && active.windows) ? active.windows : []) {
+      if (!other || other === window || Number(other.used) !== used) continue;
+      // 周期未知（0）或更短的窗口不能作为对齐来源。
+      if (!(windowPeriodSeconds(other) > period)) continue;
+      const otherStart = windowStartSeconds(other) * 1000;
+      if (otherStart > start) start = otherStart;
+    }
+    return start;
+  }
+
   // 站点用量的判定签名：窗口起点与订阅标识决定查询口径，变化后不能复用旧数字。
   // 起点优先取 window_start；接口未返回时按窗口周期从 window_end 反推，
   // 窗口滚动后派生起点随之后移，仍能及时让缓存失效。
   function localUsageSignature(active) {
     const windows = Array.isArray(active.windows) ? active.windows : [];
     const parts = windows.map(
-      (item) => `${item.key}:${windowStartSeconds(item)}`,
+      (item) =>
+        `${item.key}:${windowStartSeconds(item)}:${Math.floor(tokenRangeStartMs(active, item) / 1000)}`,
     );
     parts.push(`total:${String(active.id || "")}:${Number(active.startTime) || 0}`);
     return parts.join("|");
@@ -354,13 +384,15 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
     if (totalRange && previous.localTokens) active.localTokens = previous.localTokens;
     const previousWindows = new Map(
       (Array.isArray(previous.windows) ? previous.windows : []).map((item) => [
-        `${item.key}:${windowStartSeconds(item)}`,
+        `${item.key}:${Math.floor(tokenRangeStartMs(previous, item) / 1000)}`,
         item,
       ]),
     );
     active.windows = (Array.isArray(active.windows) ? active.windows : []).map((window) => {
       if (window.localTokens) return window;
-      const old = previousWindows.get(`${window.key}:${windowStartSeconds(window)}`);
+      const old = previousWindows.get(
+        `${window.key}:${Math.floor(tokenRangeStartMs(active, window) / 1000)}`,
+      );
       return old && old.localTokens ? { ...window, localTokens: old.localTokens } : window;
     });
     if (previous.localTokensError) {
@@ -412,9 +444,16 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
     // 整批共用一个截止时间：分页在页边界检查，用尽后不再发起新页。
     const deadline = stamp + LOCAL_USAGE_TIMEOUT_MS;
     const jobs = windows.map(async (window) => {
-      const range = windowUsageRange(window, stamp);
+      const range = windowUsageRange(window, stamp, tokenRangeStartMs(active, window));
       if (!range) return [window.key, { ok: false, reason: "no-window" }];
-      return [window.key, await fetchUsageRange(serverUrl, token, range, deadline)];
+      // 采集结果会被缓存复用最长 15 分钟：把发起查询这一刻的窗口已用一并记下，
+      // 供「额度跑满」换算的比例守卫使用，避免之后用仍在增长的 used 比对旧 Σquota。
+      const usedAtFetch = Number(window.used);
+      const result = await fetchUsageRange(serverUrl, token, range, deadline);
+      if (!result || !result.ok || !Number.isFinite(usedAtFetch) || usedAtFetch < 0) {
+        return [window.key, result];
+      }
+      return [window.key, { ...result, usedAtFetch }];
     });
     if (totalRange) {
       jobs.push(

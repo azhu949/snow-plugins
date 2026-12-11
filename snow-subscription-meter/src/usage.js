@@ -14,9 +14,25 @@ export function windowStartSeconds(window) {
   return Math.max(0, end - parsed.seconds);
 }
 
-/** 窗口的查询区间：窗口起点到当前时间（已结束的窗口截到结束时间）。 */
-export function windowUsageRange(window, nowMs = Date.now()) {
+/** 窗口周期（秒）：优先用 key 的标称周期；key 未知时按接口起止时间反推。 */
+export function windowPeriodSeconds(window) {
+  const parsed = parseWindowKey(window && window.key);
+  if (parsed.seconds > 0) return parsed.seconds;
   const start = windowStartSeconds(window);
+  const end = Number(window && window.endTime);
+  if (!(start > 0) || !Number.isFinite(end) || !(end > start)) return 0;
+  return end - start;
+}
+
+/**
+ * 窗口的查询区间：窗口起点到当前时间（已结束的窗口截到结束时间）。
+ * overrideStartMs 用于站点提前清零该窗口已用量的场景：token 只能从清零时刻算起，
+ * 否则会把清零前的消耗算进当前额度，和「剩余百分比」对不上。只允许把起点往后挪。
+ */
+export function windowUsageRange(window, nowMs = Date.now(), overrideStartMs = 0) {
+  const derived = windowStartSeconds(window);
+  const override = Math.floor(Number(overrideStartMs) || 0);
+  const start = override > 0 && Math.floor(override / 1000) > derived ? Math.floor(override / 1000) : derived;
   if (!(start > 0)) return null;
   const nowSeconds = Math.floor(nowMs / 1000);
   const end = Number(window && window.endTime);

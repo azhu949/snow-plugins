@@ -16,17 +16,19 @@ export function emptyHistory() {
   return { updatedAt: 0, windows: {} };
 }
 
-// 同一采样键：起点变化、已用量回退（接口没给起点时的兜底）或没有历史时视为新周期，
-// 旧点一律丢弃，避免上一周期的已用量把斜率压成负数。
+// 同一采样键：起点变化或已用量回退（接口没给起点时的兜底）时视为新周期，旧点一律丢弃，
+// 避免上一周期的已用量把斜率压成负数。
+// 回退只用于重置采样，不能当作「站点清零时刻」：并发刷新或接口抖动也会让 used 短暂变小，
+// 一旦记成起点就会把 token 统计永久截短，所以这里只清旧点。
 function pushSample(windows, key, start, used, nowMs) {
   const previous = windows[key];
   const samples = previous && Array.isArray(previous.samples) ? previous.samples : [];
   const last = samples.length > 0 ? samples[samples.length - 1] : null;
+  const startChanged = Boolean(previous) && start > 0 && Number(previous.start) !== start;
+  const usedRegressed =
+    !startChanged && Boolean(last) && Number.isFinite(last.used) && used < last.used;
   const restarted =
-    !previous ||
-    !Array.isArray(previous.samples) ||
-    (start > 0 && Number(previous.start) !== start) ||
-    (last && Number.isFinite(last.used) && used < last.used);
+    !previous || !Array.isArray(previous.samples) || startChanged || usedRegressed;
   let next = restarted ? [] : samples.slice();
   next.push({ t: nowMs, used });
   next = next
@@ -35,6 +37,8 @@ function pushSample(windows, key, start, used, nowMs) {
     .slice(-HISTORY_MAX_SAMPLES);
   const entry = previous && typeof previous === "object" ? { ...previous } : {};
   entry.start = start;
+  // 旧版本写入过的清零时刻已不再使用，顺手清掉，避免脏字段继续留在存储里。
+  delete entry.usedResetAt;
   entry.samples = next;
   windows[key] = entry;
 }
@@ -79,7 +83,7 @@ export function annotateForecast(snapshot, history, nowMs = Date.now()) {
  * 每个配额窗口「额度跑满大约等于多少 token」。
  * 取站点区间内 token ÷ 同一区间的额度消耗得到的换算比例，再乘上窗口额度上限：
  * 两侧都是站点口径、同一区间的数字，因此不受时间和采样次数影响。
- * 用量读取失败或数值不全时返回 null，界面据此隐藏这一行。
+ * 用量读取失败、数值不全或两侧口径对不上时返回 null，界面据此隐藏这一行。
  */
 export function annotateTokenForecast(snapshot) {
   if (!snapshot || !snapshot.active) return snapshot;
@@ -92,21 +96,40 @@ export function annotateTokenForecast(snapshot) {
       if (local.truncated) {
         return { ...window, localTokens: { ...local, projectedTokens: null } };
       }
+      // 只认同一统计区间的站点额度（Σquota）：回退到窗口已用额度会让 quota/used
+      // 恒为 1，使下面的对齐校验失效；配额缺失（0 或非法）时宁可隐藏换算。
+      const quota = Number(local.quota);
+      // 同区间的额度消耗与本窗口已用对不上，说明 token 区间比实扣区间长
+      //（站点提前清零而 window_start 没跟着走）。此时换算会和剩余百分比自相矛盾，先不显示。
+      // 比较对象必须是采集 token 那一刻的窗口已用：采集结果会被复用最长 15 分钟，
+      // 期间 window.used 仍在增长，用最新值比对旧 Σquota 会把正确的换算误判成口径不一致。
+      const usedAtFetch = Number(local.usedAtFetch);
+      const aligned = quotaAlignedWithWindow(
+        quota,
+        Number.isFinite(usedAtFetch) && usedAtFetch >= 0 ? usedAtFetch : window.used,
+      );
       return {
         ...window,
         localTokens: {
           ...local,
-          // 优先用同一统计区间的站点额度（Σquota），缺失时回退到窗口已用额度。
-          projectedTokens: projectQuotaTokens(
-            local.used,
-            Number(local.quota) > 0 ? local.quota : window.used,
-            window.limit,
-          ),
+          projectedTokens: aligned ? projectQuotaTokens(local.used, quota, window.limit) : null,
         },
       };
     });
   }
   return snapshot;
+}
+
+// 站点额度与窗口已用同源同区间时比值接近 1（整点聚合与实时扣费之间略有滞后）。
+// 超出这个范围只说明口径不一致，不能拿来做换算。
+const QUOTA_RATIO_MIN = 0.5;
+const QUOTA_RATIO_MAX = 2;
+
+function quotaAlignedWithWindow(quota, used) {
+  const consumed = Number(used);
+  if (!(consumed > 0) || !(quota > 0)) return false;
+  const ratio = quota / consumed;
+  return ratio >= QUOTA_RATIO_MIN && ratio <= QUOTA_RATIO_MAX;
 }
 
 // 本机 token ÷ 本窗口已用额度 × 额度上限。分母为 0、上限缺失或结果异常时不给数字。
