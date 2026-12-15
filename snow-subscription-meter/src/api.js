@@ -2,7 +2,7 @@
 // 接口返回 `{ success, message, data }`，data 里同时给出 subscriptions 与 all_subscriptions
 // （同一订阅会重复出现），解析时按订阅 id 去重。
 
-import { DEFAULT_SERVER_URL, SUBSCRIPTION_PATH } from "./constants.js";
+import { DEFAULT_SERVER_URL, LOG_PAGE_SIZE, SUBSCRIPTION_PATH } from "./constants.js";
 import { parseWindowKey, toNumber } from "./format.js";
 
 export class SubscriptionError extends Error {
@@ -272,6 +272,199 @@ export async function fetchUsageLogTotals(fetchFn, { serverUrl, token, startTime
     requests: Math.max(0, requests),
     truncated,
   };
+}
+
+/**
+ * 请求记录：按页读取 /api/log/self 的消费日志明细，type=2 与用量补齐口径一致。
+ * startTime / endTime 用于按配额窗口筛选，成对出现才带上；只保留展示需要的字段，不写入本机存储。
+ */
+export async function fetchLogList(
+  fetchFn,
+  { serverUrl, token, page = 1, pageSize = LOG_PAGE_SIZE, startTime = 0, endTime = 0 },
+) {
+  const p = Math.max(1, Math.floor(toNumber(page, 1)));
+  const size = Math.max(1, Math.min(100, Math.floor(toNumber(pageSize, LOG_PAGE_SIZE))));
+  const start = Math.floor(toNumber(startTime));
+  const end = Math.floor(toNumber(endTime));
+  const range = start > 0 && end > start ? `&start_timestamp=${start}&end_timestamp=${end}` : "";
+  const endpoint = `${normalizeServerUrl(serverUrl)}/api/log/self?p=${p}&page_size=${size}&type=2${range}`;
+  const data = await requestJson(fetchFn, endpoint, { token });
+  // 与用量补齐同口径：items 必须存在，结构变化时按失败处理，不静默当成空列表。
+  if (!Array.isArray(data?.items)) {
+    throw new SubscriptionError("shape", "Unrecognized log payload");
+  }
+  const items = [];
+  for (const entry of data.items) {
+    const item = normalizeLogItem(entry);
+    if (item) items.push(item);
+  }
+  return {
+    page: p,
+    pageSize: size,
+    total: Math.max(0, Math.floor(toNumber(data?.total))),
+    items,
+    // 站点返回的原始条数（归一化前）：非对象条目会被丢弃，分页必须按它判断是否满页，
+    // 否则满页里恰好有一条结构异常时会被当成末页，后续数据静默不可达。
+    rawCount: data.items.length,
+  };
+}
+
+// 站点字段可能改名：时间、模型都做常见别名兜底，缺失时留空交给界面处理。
+function normalizeLogItem(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const id = entry.id === undefined || entry.id === null ? "" : String(entry.id);
+  const other = parseLogOther(entry.other);
+  const promptTokens = toNumber(entry.prompt_tokens);
+  const completionTokens = toNumber(entry.completion_tokens);
+  const useTime = toNumber(entry.use_time);
+  return {
+    id,
+    createdAt: normalizeLogTime(entry),
+    model: String(entry.model_name || entry.model || "").trim(),
+    promptTokens,
+    completionTokens,
+    quota: toNumber(entry.quota),
+    // 明细字段：站点没返回时留空，界面只展示有值的项。
+    useTime,
+    // 首字时间（秒）：new-api 的 other.frt 是毫秒；其余别名按字段名判断单位。
+    firstTokenTime: normalizeFirstToken(entry, other, useTime),
+    // 生成速度（tokens/s）：站点若直接给速度就用它，否则按补全 tokens ÷ 耗时换算。
+    speed: normalizeSpeed(entry, other, completionTokens, useTime),
+    // 缓存命中 tokens、请求来源与计费倍率：站点没给就留空，界面据此决定整列是否展示。
+    cacheTokens: normalizeCacheTokens(entry, other),
+    userAgent: normalizeUserAgent(entry, other),
+    billing: normalizeBilling(entry, other),
+    // 订阅计费信息：令牌副行展示计划与折扣，详情列展示计费档位。
+    planTitle: normalizeText(other && other.subscription_plan_title),
+    discountRatio: toNumber(other && other.discount_ratio),
+    tier: normalizeText(other && other.matched_tier),
+    channel: toNumber(entry.channel),
+    tokenName: String(entry.token_name || "").trim(),
+    group: String(entry.group || "").trim(),
+    // 站点可能把布尔值写成 "0" / "1" 字符串：Boolean("0") 为 true，必须按数值口径判断。
+    isStream: entry.is_stream === true || toNumber(entry.is_stream) === 1,
+  };
+}
+
+// other 在日志里是 JSON 字符串（也可能被网关改成对象），解析失败按空处理。
+function parseLogOther(raw) {
+  if (!raw) return null;
+  if (typeof raw === "object") return raw;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(String(raw));
+  } catch {
+    return null;
+  }
+  // 有的网关会把 other 再编码一层：解出字符串后再解一次。
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return null;
+    }
+  }
+  return parsed && typeof parsed === "object" ? parsed : null;
+}
+
+// 首字时间的合理上限（秒）：没有 use_time 可校对时，超过它的无单位别名按毫秒折算。
+// 首字超过一分钟已极罕见，而站点用毫秒返回 350 时按秒解释会显示成 350 秒。
+const FIRST_TOKEN_SECONDS_LIMIT = 60;
+
+// 首字时间归一成秒：new-api 的 other.frt 与所有 *_ms 字段都是毫秒，
+// 不带 _ms 的别名（first_token_time / first_response_time / ttft）按秒解释。
+// use_time 是整段耗时（整数秒）：站点混用单位时用它做上界校验，允许 1 秒取整误差。
+function normalizeFirstToken(entry, other, useTime = 0) {
+  // 先读带明确毫秒单位的字段，避免同时存在 *_time 与 *_ms 时被前者的歧义单位抢先。
+  const candidates = [
+    [entry.first_token_ms, "ms"],
+    // 顶层 frt 没有单位约定（README 只承诺 new-api 的 other.frt 是毫秒）：
+    // 按无单位别名处理，用 use_time 与 60 秒上限校验，避免站点写秒时被当成毫秒显示成 0.0 秒。
+    [entry.frt, "s"],
+    [other && other.frt, "ms"],
+    [other && other.first_token_ms, "ms"],
+    [other && other.first_response_ms, "ms"],
+    [other && other.ttft_ms, "ms"],
+    [entry.first_token_time, "s"],
+    [other && other.first_token_time, "s"],
+    [other && other.first_response_time, "s"],
+    [other && other.ttft, "s"],
+  ];
+  const total = Math.max(0, Number(useTime) || 0);
+  for (const [candidate, unit] of candidates) {
+    const raw = toNumber(candidate);
+    if (!(raw > 0)) continue;
+    if (unit === "ms") return raw / 1000;
+    // 不带单位后缀的别名按秒解释；只有总耗时明确更短时，才按毫秒再试一次。
+    if (total > 0 && raw > total + 1) {
+      const asMilliseconds = raw / 1000;
+      if (asMilliseconds <= total + 1) return asMilliseconds;
+    }
+    // 没有总耗时可校对时用合理性上限兜底：超过一分钟的值按毫秒折算，
+    // 避免站点用毫秒返回 ttft / first_response_time 时显示成几分钟甚至几十分钟。
+    if (!(total > 0) && raw > FIRST_TOKEN_SECONDS_LIMIT) return raw / 1000;
+    return raw;
+  }
+  return 0;
+}
+
+// 生成速度（tokens/s）：优先用站点字段，缺失时按补全 tokens ÷ 耗时估算。
+function normalizeSpeed(entry, other, completionTokens, useTime) {
+  const raw =
+    toNumber(entry.tps) ||
+    toNumber(entry.speed) ||
+    toNumber(other && other.tps) ||
+    toNumber(other && other.speed);
+  if (raw > 0) return raw;
+  if (!(completionTokens > 0) || !(useTime > 0)) return 0;
+  return completionTokens / useTime;
+}
+
+// 缓存命中的 tokens：不同站点叫法不同，取第一个有效值，缺失时为 0。
+function normalizeCacheTokens(entry, other) {
+  const raw =
+    toNumber(entry.cache_tokens) ||
+    toNumber(entry.cached_tokens) ||
+    toNumber(other && other.cache_tokens) ||
+    toNumber(other && other.cached_tokens) ||
+    toNumber(other && other.cache_read_tokens);
+  return Math.max(0, Math.floor(raw));
+}
+
+// 只保留字符串字段（站点有些字段会返回数字或 null）。
+function normalizeText(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+// 请求来源（客户端 UA）：站点可能放在顶层或 other 里，只接受字符串。
+function normalizeUserAgent(entry, other) {
+  const raw =
+    entry.user_agent ||
+    entry.ua ||
+    (other && (other.user_agent || other.ua || other.request_origin || other.origin));
+  return normalizeText(raw).slice(0, 160);
+}
+
+// 计费倍率：模型 / 补全 / 分组三项，全部缺失时返回 null，界面据此省略整列。
+function normalizeBilling(entry, other) {
+  const pick = (key) => toNumber(entry[key]) || toNumber(other && other[key]);
+  const billing = {
+    modelRatio: pick("model_ratio"),
+    completionRatio: pick("completion_ratio"),
+    groupRatio: pick("group_ratio"),
+  };
+  if (!(billing.modelRatio > 0) && !(billing.completionRatio > 0) && !(billing.groupRatio > 0)) {
+    return null;
+  }
+  return billing;
+}
+
+// 时间字段兼容秒与毫秒：超过 1e12 视为毫秒并折算成秒，缺失或非法时为 0。
+function normalizeLogTime(entry) {
+  const raw =
+    toNumber(entry.created_at) || toNumber(entry.create_time) || toNumber(entry.timestamp);
+  if (!(raw > 0)) return 0;
+  return raw > 1e12 ? Math.floor(raw / 1000) : Math.floor(raw);
 }
 
 // 计划侧 period 可能返回别名（week/day/hour/month）或自定义窗口的 `custom:<秒>`：

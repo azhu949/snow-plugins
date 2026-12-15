@@ -25,6 +25,20 @@ export function windowPeriodSeconds(window) {
 }
 
 /**
+ * 窗口当前能否构成可查询区间：起点可确定，且结束晚于起点。
+ * 请求记录的筛选项与引擎取数共用这一判据，避免界面给出一个点了必然报 no-window 的窗口。
+ */
+export function windowRangeSeconds(window, nowMs = Date.now()) {
+  const start = windowStartSeconds(window);
+  if (!(start > 0)) return null;
+  const nowSeconds = Math.floor((Number(nowMs) || 0) / 1000);
+  const endRaw = Number(window && window.endTime) || 0;
+  const end = endRaw > 0 ? Math.min(endRaw, nowSeconds) : nowSeconds;
+  if (!(end > start)) return null;
+  return { startTime: start, endTime: end };
+}
+
+/**
  * 窗口的查询区间：窗口起点到当前时间（已结束的窗口截到结束时间）。
  * overrideStartMs 用于站点提前清零该窗口已用量的场景：token 只能从清零时刻算起，
  * 否则会把清零前的消耗算进当前额度，和「剩余百分比」对不上。只允许把起点往后挪。

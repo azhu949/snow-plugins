@@ -8,7 +8,8 @@
 .sq-launcher,
 .sq-panel-host,
 .sq-top-meter-host,
-.sq-meter-tip-host {
+.sq-meter-tip-host,
+.sq-modal-host {
   --sq-text: var(--text-primary, #1f2328);
   --sq-text-2: var(--text-secondary, rgba(104, 112, 124, 0.96));
   --sq-text-3: var(--text-tertiary, rgba(128, 134, 146, 0.92));
@@ -43,7 +44,10 @@
 .sq-top-meter-host *::after,
 .sq-meter-tip-host *,
 .sq-meter-tip-host *::before,
-.sq-meter-tip-host *::after {
+.sq-meter-tip-host *::after,
+.sq-modal-host *,
+.sq-modal-host *::before,
+.sq-modal-host *::after {
   box-sizing: border-box;
 }
 
@@ -370,6 +374,11 @@
   color: var(--sq-accent);
 }
 
+.sq-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .sq-icon-btn:hover {
   background: var(--sq-hover);
   color: var(--sq-text);
@@ -669,9 +678,10 @@
 
 .sq-actions-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
   margin-top: 8px;
 }
 
@@ -1193,6 +1203,511 @@
   color: var(--sq-text-2);
 }
 
+/* ---------------------------- 请求记录弹窗 ---------------------------- */
+
+.sq-modal-host {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483100;
+  -webkit-app-region: no-drag;
+}
+
+.sq-modal-host[hidden] {
+  display: none !important;
+}
+
+.sq-modal-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.sq-modal-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.46);
+}
+
+.sq-modal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(1080px, 100%);
+  max-height: min(78vh, 680px);
+  border: 1px solid var(--sq-line);
+  border-radius: 14px;
+  background: var(--sq-surface);
+  box-shadow: var(--sq-shadow);
+  color: var(--sq-text);
+  font-size: 12px;
+  overflow: hidden;
+  animation: sq-rise 0.14s ease-out;
+}
+
+.sq-modal:focus {
+  outline: none;
+}
+
+.sq-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 11px 12px 10px 14px;
+  border-bottom: 1px solid var(--sq-line-soft);
+}
+
+.sq-modal-title {
+  flex: none;
+  font-size: 13px;
+  font-weight: 640;
+}
+
+.sq-modal-count {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sq-text-3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sq-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 14px 8px;
+}
+
+.sq-modal-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  padding: 9px 14px 10px;
+  border-top: 1px solid var(--sq-line-soft);
+}
+
+.sq-modal-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sq-text-3);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.sq-modal-foot .sq-btn {
+  flex: none;
+}
+
+.sq-log-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  flex: none;
+  padding: 8px 14px 0;
+}
+
+.sq-log-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sq-log-summary {
+  order: 2;
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sq-text-2);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sq-log-scope {
+  order: 1;
+  flex: none;
+  color: var(--sq-text-3);
+  font-size: 10px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.sq-log-chip {
+  padding: 2px 9px;
+  border: 1px solid var(--sq-line-soft);
+  border-radius: var(--sq-r-pill);
+  background: transparent;
+  color: var(--sq-text-2);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.sq-log-chip:hover {
+  background: var(--sq-hover);
+}
+
+.sq-log-chip.is-active {
+  border-color: color-mix(in srgb, var(--sq-accent) 42%, transparent);
+  background: var(--sq-accent-soft);
+  color: var(--sq-accent);
+}
+
+.sq-log-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.sq-log-pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.sq-log-page {
+  color: var(--sq-text-3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sq-log-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.sq-log-entry {
+  border-bottom: 1px solid var(--sq-line-soft);
+}
+
+.sq-log-entry:last-child {
+  border-bottom: none;
+}
+
+.sq-log-row {
+  display: grid;
+  grid-template-columns: 118px 110px minmax(100px, 1fr) 58px 108px 82px 88px;
+  gap: 10px;
+  align-items: start;
+  width: 100%;
+  padding: 8px 2px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.sq-log-table.has-origin .sq-log-row {
+  grid-template-columns: 118px 110px minmax(100px, 1fr) 58px 108px 82px 88px 124px;
+}
+
+.sq-log-table.has-billing .sq-log-row {
+  grid-template-columns: 118px 110px minmax(100px, 1fr) 58px 108px 82px 88px 112px;
+}
+
+.sq-log-table.has-origin.has-billing .sq-log-row {
+  grid-template-columns: 118px 110px minmax(100px, 1fr) 58px 108px 82px 88px 124px 112px;
+}
+
+.sq-log-row:hover {
+  background: var(--sq-hover);
+}
+
+.sq-log-row:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--sq-focus);
+}
+
+.sq-log-entry.is-open .sq-log-row {
+  background: var(--sq-surface-2);
+}
+
+.sq-log-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 9px 2px 7px;
+  border-bottom: 1px solid var(--sq-line);
+  background: var(--sq-surface);
+  color: var(--sq-text-3);
+  font-size: 10.5px;
+  cursor: default;
+}
+
+.sq-log-head:hover {
+  background: var(--sq-surface);
+}
+
+.sq-log-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.sq-log-main {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sq-text);
+  font-size: 11.5px;
+  font-weight: 520;
+}
+
+.sq-log-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sq-text-3);
+  font-size: 10px;
+}
+
+.sq-log-time .sq-log-main {
+  font-weight: 500;
+}
+
+.sq-log-token .sq-log-main {
+  font-weight: 560;
+}
+
+.sq-log-stream .sq-log-main {
+  color: var(--sq-text-2);
+  font-weight: 500;
+}
+
+.sq-log-amount .sq-log-main {
+  font-weight: 620;
+}
+
+.sq-log-origin .sq-log-main,
+.sq-log-billing .sq-log-main {
+  color: var(--sq-text-2);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+/* 耗时单元格：左侧竖条分两瓣，上半按首字档位、下半按耗时档位着色。 */
+.sq-log-times {
+  position: relative;
+  gap: 3px;
+  padding-left: 10px;
+}
+
+.sq-log-times-bar {
+  position: absolute;
+  left: 0;
+  width: 3px;
+  border-radius: 1.5px;
+  background: var(--sq-line-soft);
+}
+
+.sq-log-times-bar.is-first {
+  top: 0;
+  bottom: calc(50% + 2px);
+}
+
+.sq-log-times-bar.is-rest {
+  top: calc(50% + 2px);
+  bottom: 0;
+}
+
+.sq-log-times-bar.is-fast {
+  background: var(--sq-green);
+}
+
+.sq-log-times-bar.is-warn {
+  background: var(--sq-amber);
+}
+
+.sq-log-times-bar.is-slow {
+  background: var(--sq-red);
+}
+
+.sq-log-line {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.sq-log-key {
+  flex: none;
+  color: var(--sq-text-3);
+  font-size: 9.5px;
+}
+
+.sq-log-val {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 时间指标着色：0–5 秒绿色，5–10 秒黄色，10 秒以上红色。 */
+.sq-log-val.is-fast,
+.sq-log-detail-value.is-fast {
+  color: var(--sq-green);
+}
+
+.sq-log-val.is-warn,
+.sq-log-detail-value.is-warn {
+  color: var(--sq-amber);
+}
+
+.sq-log-val.is-slow,
+.sq-log-detail-value.is-slow {
+  color: var(--sq-red);
+}
+
+.sq-log-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 4px 16px;
+  padding: 4px 2px 9px;
+  border-top: 1px dashed var(--sq-line-soft);
+  color: var(--sq-text-3);
+  font-size: 10.5px;
+}
+
+.sq-log-detail-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sq-log-detail-label {
+  flex: none;
+  color: var(--sq-text-3);
+}
+
+.sq-log-detail-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sq-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.sq-log-state,
+.sq-log-empty,
+.sq-log-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 18px 0;
+  color: var(--sq-text-3);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.sq-log-empty {
+  padding: 26px 0;
+}
+
+.sq-log-error {
+  color: var(--sq-red);
+}
+
+/* 窄屏先收起来源 / 详情两个可选列，回到 7 列布局。 */
+@media (max-width: 1100px) {
+  .sq-log-table.has-origin .sq-log-row,
+  .sq-log-table.has-billing .sq-log-row,
+  .sq-log-table.has-origin.has-billing .sq-log-row {
+    grid-template-columns: 118px 110px minmax(100px, 1fr) 58px 108px 82px 88px;
+  }
+
+  .sq-log-origin,
+  .sq-log-billing {
+    display: none;
+  }
+}
+
+@media (max-width: 800px) {
+  .sq-log-row,
+  .sq-log-table.has-origin .sq-log-row,
+  .sq-log-table.has-billing .sq-log-row,
+  .sq-log-table.has-origin.has-billing .sq-log-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 6px;
+  }
+
+  .sq-log-head {
+    display: none;
+  }
+
+  .sq-log-time {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .sq-log-amount {
+    grid-column: 2;
+    grid-row: 1;
+    align-items: flex-end;
+  }
+
+  .sq-log-model {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .sq-log-tokens {
+    grid-column: 2;
+    grid-row: 2;
+    align-items: flex-end;
+  }
+
+  .sq-log-times {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    flex-direction: row;
+    gap: 14px;
+    padding-left: 0;
+  }
+
+  .sq-log-times-bar {
+    display: none;
+  }
+
+  .sq-log-token,
+  .sq-log-stream {
+    display: none;
+  }
+
+  .sq-log-key {
+    display: none;
+  }
+
+  .sq-modal-hint {
+    display: none;
+  }
+}
+
 /* --------------------------- 占位 / 错误 --------------------------- */
 
 .sq-placeholder {
@@ -1241,6 +1756,12 @@
 
 .sq-text-btn:hover {
   text-decoration: underline;
+}
+
+.sq-text-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+  text-decoration: none;
 }
 
 /* ------------------------------ 表单 ------------------------------ */

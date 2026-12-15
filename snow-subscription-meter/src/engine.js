@@ -4,6 +4,7 @@
 import {
   SubscriptionError,
   attachPlan,
+  fetchLogList,
   fetchPlans,
   fetchSiteStatus,
   fetchSubscription,
@@ -11,11 +12,12 @@ import {
   fetchUsageTotals,
   normalizeServerUrl,
 } from "./api.js";
-import { DEFAULT_SETTINGS, MIN_REFRESH_SEC } from "./constants.js";
+import { DEFAULT_SETTINGS, LOG_FRESH_MS, LOG_PAGE_SIZE, MIN_REFRESH_SEC } from "./constants.js";
 import { annotateForecast, annotateTokenForecast, recordSamples } from "./forecast.js";
 import {
   subscriptionUsageRange,
   windowPeriodSeconds,
+  windowRangeSeconds,
   windowStartSeconds,
   windowUsageRange,
 } from "./usage.js";
@@ -37,6 +39,17 @@ const LOCAL_USAGE_MIN_INTERVAL_MS = 15 * 60 * 1000;
 // 站点用量接口的整批预算：窗口与订阅累计并发查询，10 秒墙钟用尽后不再发起新页并放弃等待。
 // 登录后的回填与自动刷新共用这一预算，避免慢接口拖住主流程。
 const LOCAL_USAGE_TIMEOUT_MS = 10 * 1000;
+// 请求记录列表与合计的单次等待上限：宿主 snow.fetch 虽有 30 秒超时，但 loading
+// 期间刷新、筛选与翻页都会被禁用，10 秒先放弃等待并允许重试，避免长时间卡在加载态。
+const LOG_REQUEST_TIMEOUT_MS = 10 * 1000;
+// 合计的内层取数预算（首段翻页 + 整点聚合）与外层等待分开：内层 10 秒后不再发起新页，
+// 外层多留 2 秒让已经在途的最后一页或聚合请求返回，避免两者同时到点把可用结果丢掉。
+const LOG_SUMMARY_TIMEOUT_MS = LOG_REQUEST_TIMEOUT_MS + 2 * 1000;
+// 合计与列表共用同一新鲜度窗口（constants.js 的 LOG_FRESH_MS）：窗口起点不在整点、且当前
+// 仍在起点所在小时时，首段日志始终「未闭合」，不会写入首段缓存，于是每次打开弹窗都要重翻
+// 最多 10 页日志补齐这一段。同一账号、同一筛选与起点在窗口内直接复用上次结果（失败也计入），
+// 避免反复开关弹窗把请求放大到站点限流；手动刷新走 force 立即重取。
+const LOG_SUMMARY_TTL_MS = LOG_FRESH_MS;
 // 站点用量读取失败（含整批超时）后的短冷却：低余量提速到 60 秒时不再每轮重发整批查询。
 // 一次采集是（窗口数 + 1）个区间：每个区间最多翻 10 页日志补齐首段，再查 1 次整点聚合，
 // 最坏约（窗口数 + 1）× 11 个请求；失败后立即重试会逐轮放大请求量。
@@ -61,6 +74,13 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
   let localUsageCache = { signature: "", at: 0, results: null };
   // 用量采集代次：并发采集时只允许最后一次结果写回，避免旧结果覆盖新结果。
   let localUsageSeq = 0;
+  // 请求记录合计代次：旧请求（含本地超时）不得覆盖新结果；同一口径在途时另由 inflight 键互斥。
+  let logSummarySeq = 0;
+  // 合计的进行中口径：同一账号、筛选与起点在途时不再叠加请求（force 刷新也不例外）。
+  let logSummaryInflightKey = "";
+  // 合计请求闸门：记录最近一次真正发起查询的账号、筛选与起点（成功与失败都算），
+  // 复用窗口内同一组合不再发请求。退出登录与重新登录时清零，避免空结果挡住首次统计。
+  let logSummaryGate = { key: "", at: 0 };
   // 读取失败（含整批超时）后的冷却截止时间：手动刷新与登录不受它限制。
   let localUsageRetryUntil = 0;
   // 窗口起点所在小时的补充结果：整点后这段不再变化，按区间起点与末端缓存，避免每轮重翻日志。
@@ -103,6 +123,43 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
     });
   }
 
+  // 请求记录列表：只在打开列表页时读取，不落盘、不参与定时刷新。
+  // loadedAt 为 0 表示还没有成功读过第一页，列表页据此决定是否自动拉取。
+  // 请求记录汇总：当前筛选范围内的 token 总量与额度消耗，与窗口 token 统计共用取数。
+  function emptyLogSummary() {
+    return {
+      // 归属筛选：渲染层只在它与 logs.filter 一致时展示，避免切换筛选后沿用上一筛选的数字。
+      filter: "",
+      loading: false,
+      tokens: 0,
+      quota: 0,
+      requests: 0,
+      truncated: false,
+      range: null,
+      error: null,
+      at: 0,
+    };
+  }
+
+  function emptyLogs() {
+    return {
+      items: [],
+      total: 0,
+      page: 0,
+      pageSize: LOG_PAGE_SIZE,
+      // 筛选条件：all 或配额窗口 key（weekly / custom:18000 …）。
+      filter: "all",
+      // 当前列表实际查询的区间；窗口滚动后据此判断数据是否仍属于当前窗口。
+      range: null,
+      // 本页是否满条：total 缺失时用它判断还有没有下一页。
+      fullPage: false,
+      summary: emptyLogSummary(),
+      loading: false,
+      error: null,
+      loadedAt: 0,
+    };
+  }
+
   function initial() {
     const settings = store.readSettings();
     const token = store.readToken();
@@ -121,6 +178,7 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
       hasToken: Boolean(token),
       refreshing: false,
       lastAttemptAt: 0,
+      logs: emptyLogs(),
     };
   }
 
@@ -511,6 +569,347 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
     setState({ snapshot, cachedAt: now() });
   }
 
+  // 日志筛选窗口：窗口声明起点（缺失时按周期反推）到当前时间，已结束的截到结束时间。
+  // 这里不做 token 统计里的「同步清零」起点后移：选 5 小时就是要看该窗口起点的全部请求。
+  function logFilterRange(filter) {
+    if (!filter || filter === "all") return null;
+    const active = state.snapshot ? state.snapshot.active : null;
+    const windows = active && Array.isArray(active.windows) ? active.windows : [];
+    const window = windows.find((item) => item && item.key === filter);
+    if (!window) return null;
+    // 与弹窗的筛选项共用同一判据（usage.windowRangeSeconds）：起点可确定、结束晚于起点。
+    return windowRangeSeconds(window, now());
+  }
+
+  // 日志区间的起点签名：窗口滚动的判据是起点；"all" 的终点随当前时间增长，不能参与比较。
+  function logRangeStart(range) {
+    if (!range) return 0;
+    const start = Math.floor(Number(range.startTime) || 0);
+    return start > 0 ? start : 0;
+  }
+
+  // 窗口滚动触发的自动重载只尝试一次：同一筛选的同一窗口起点失败后不随每轮刷新重试，
+  // 避免把一次网络抖动放大成持续请求；用户点刷新仍可立即重来。
+  // 键里带筛选 key：周重置时 5 小时与每周窗口的起点可能在同一刻，只按起点去重会让
+  // 一个筛选的失败占位压住另一个筛选的首次重载。
+  let logRangeReloadKey = "";
+
+  // 连续向后翻页时的已展示 id 集合：offset 分页期间有新请求写入会让上一页末尾在下一页重现，
+  // 只按本页去重会把同一请求展示两次。集合只在「同账号 + 同筛选 + 同区间起点 + 同页大小 +
+  // 严格 +1 页」这条连续链上复用；重读第一页、回退、跳页或换筛选/区间/账号时一律重置。
+  let logSeenIds = { key: "", ids: new Set() };
+
+  // 列表是否仍属于已经滚动的旧窗口：筛选 key 不变、起点变了即视为过期。
+  function logsRangeStale() {
+    if (!state.logs.loadedAt) return false;
+    const currentStart = logRangeStart(logFilterRange(state.logs.filter));
+    return currentStart > 0 && logRangeStart(state.logs.range) !== currentStart;
+  }
+
+  // 弹窗打开期间窗口可能滚动：筛选项按新快照重绘，列表却还是旧区间，这里补一次重载。
+  function ensureLogsInRange() {
+    if (!state.hasToken || state.logs.loading || !logsRangeStale()) return false;
+    const currentKey = `${state.logs.filter}\u0000${logRangeStart(logFilterRange(state.logs.filter))}`;
+    if (logRangeReloadKey === currentKey) return false;
+    logRangeReloadKey = currentKey;
+    void loadLogs({ reset: true });
+    void loadLogSummary();
+    return true;
+  }
+
+  /**
+   * 请求记录分页：每次读一页并替换列表，页码与筛选条件都记在 logs 里。
+   * reset 回到第一页；显式 page 跳到指定页；都不传时读下一页。
+   * 只读站点消费日志，失败时把错误放进 logs.error 供弹窗展示，不影响配额刷新。
+   */
+  async function loadLogs({ page, reset = false } = {}) {
+    const token = state.token;
+    if (!token) return;
+    const current = state.logs;
+    // 请求发出时的筛选：读取期间窗口集合变化会把筛选回退到「全部」，旧筛选的页不能写回。
+    const requestFilter = current.filter;
+    if (current.loading) return;
+    const totalPages = current.total > 0 ? Math.ceil(current.total / current.pageSize) : 0;
+    const hasNext = totalPages > 0 ? current.page < totalPages : current.fullPage;
+    const targetPage = reset
+      ? 1
+      : page !== undefined
+        ? Math.max(1, Math.floor(Number(page) || 1))
+        : current.page > 0
+          ? current.page + 1
+          : 1;
+    if (!reset && page === undefined && current.page > 0 && !hasNext) return;
+    const range = logFilterRange(requestFilter);
+    // 筛选窗口缺少有效起止时间时给出明确错误，不静默退回「全部」。
+    if (requestFilter !== "all" && !range) {
+      // 窗口已不可用：连同旧区间的列表、分页与合计一起清空，避免继续展示上一个窗口的数据。
+      logSummarySeq += 1;
+      logSummaryGate = { key: "", at: 0 };
+      setState({
+        logs: {
+          ...current,
+          items: [],
+          total: 0,
+          page: 0,
+          fullPage: false,
+          range: null,
+          summary: emptyLogSummary(),
+          loading: false,
+          loadedAt: 0,
+          error: new SubscriptionError("no-window", "Window range is unavailable"),
+        },
+      });
+      return;
+    }
+    const serverUrl = state.settings.serverUrl;
+    // 用账号签名判断结果是否仍然有效：普通配额刷新会推进 epoch，不能用它作废列表请求。
+    const key = targetKey(serverUrl, token);
+    setState({ logs: { ...current, loading: true, error: null } });
+    try {
+      const result = await withTimeout(
+        fetchLogList(fetchFn, {
+          serverUrl,
+          token,
+          page: targetPage,
+          pageSize: current.pageSize,
+          startTime: range ? range.startTime : 0,
+          endTime: range ? range.endTime : 0,
+        }),
+        LOG_REQUEST_TIMEOUT_MS,
+        null,
+      );
+      // 超时只放弃等待：宿主请求仍会在其自身 30 秒上限内结束，这里先解除 loading
+      // 并把错误交给下方统一处理，让刷新、筛选与翻页立即恢复可用。
+      if (!result) throw new SubscriptionError("timeout", "Log request timed out");
+      if (key !== targetKey(state.settings.serverUrl, state.token)) return;
+      // 请求期间筛选被回退（窗口已不属于当前快照）：旧筛选的页不能写到「全部」下面。
+      if (state.logs.filter !== requestFilter) return;
+      // 分页是替换而不是累积：去重集合在连续翻页时跨页复用，其余情况只覆盖本页。
+      // offset 分页在翻页期间有新请求写入时窗口后移，上一页末尾的记录会在下一页开头重现；
+      // id 是站点日志主键，按它丢弃重复项即可，满页判断仍用站点原始条数。
+      const seenKey = `${key}\u0000${requestFilter}\u0000${logRangeStart(range)}\u0000${current.pageSize}`;
+      const sequentialPage =
+        !reset && current.page > 0 && targetPage === current.page + 1 && logSeenIds.key === seenKey;
+      const seen = sequentialPage ? logSeenIds.ids : new Set();
+      if (!sequentialPage) logSeenIds = { key: seenKey, ids: seen };
+      const items = [];
+      for (const item of result.items) {
+        if (item.id) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+        }
+        items.push(item);
+      }
+      setState({
+        logs: {
+          ...state.logs,
+          items,
+          total: result.total,
+          page: targetPage,
+          pageSize: result.pageSize,
+          // 满页判断用站点原始条数：归一化丢弃的非对象条目不参与展示，但页仍然是满的。
+          fullPage: result.rawCount >= result.pageSize,
+          loading: false,
+          error: null,
+          loadedAt: now(),
+          // 记录本次真正查询的区间：窗口滚动后据此判断列表是否已属于旧窗口。
+          range: range ? { startTime: range.startTime, endTime: range.endTime } : null,
+        },
+      });
+    } catch (error) {
+      if (key !== targetKey(state.settings.serverUrl, state.token)) return;
+      // 筛选已被回退：这次失败属于已经不存在的窗口，不能把错误挂到「全部」上。
+      if (state.logs.filter !== requestFilter) return;
+      const normalized =
+        error instanceof SubscriptionError
+          ? error
+          : new SubscriptionError("network", error instanceof Error ? error.message : String(error));
+      // 已加载的记录保留：翻页失败时只提示这一页读取失败。
+      setState({ logs: { ...state.logs, loading: false, error: normalized } });
+    }
+  }
+
+  // 切换日志窗口筛选：先清空当前页与合计，避免旧窗口的记录和金额短暂挂在新区间下。
+  function setLogFilter(filter) {
+    const next = String(filter || "all");
+    if (next === state.logs.filter) return;
+    // 正在读取时忽略切换：弹窗会禁用筛选项，避免 loading 永不结束。
+    if (state.logs.loading) return;
+    // 作废在途合计并清空复用闸门：切回上一筛选时必须重新统计，不能被旧闸门挡住
+    // 而把另一筛选的数字继续挂在新筛选下。
+    logSummarySeq += 1;
+    logSummaryGate = { key: "", at: 0 };
+    setState({
+      logs: {
+        ...state.logs,
+        filter: next,
+        items: [],
+        total: 0,
+        page: 0,
+        fullPage: false,
+        // 旧区间的数据已清空，写回区间一并作废，避免把新筛选误判成窗口滚动。
+        range: null,
+        error: null,
+        summary: emptyLogSummary(),
+      },
+    });
+    void loadLogs({ reset: true });
+    void loadLogSummary();
+  }
+
+  // 筛选窗口必须仍属于当前生效订阅：订阅切换、计划变化或窗口集合变化后旧 key 可能消失。
+  // 继续按它筛选时界面没有激活的 chip，也拿不到区间，旧列表与旧合计会静默留在新快照下。
+  // 这里回退到「全部」并清空区间数据；列表由弹窗打开或状态派发按新口径重新读取。
+  function ensureLogFilter() {
+    const filter = state.logs.filter;
+    if (!filter || filter === "all") return false;
+    if (logFilterRange(filter)) return false;
+    // 在途合计作废：旧筛选的结果不能在回退后写回，复用闸门一并清零。
+    logSummarySeq += 1;
+    logSummaryGate = { key: "", at: 0 };
+    setState({
+      logs: {
+        ...state.logs,
+        filter: "all",
+        items: [],
+        total: 0,
+        page: 0,
+        fullPage: false,
+        range: null,
+        summary: emptyLogSummary(),
+        loading: false,
+        error: null,
+        // 列表已清空：下次打开弹窗要按「全部」重新读取，而不是当成已经加载过。
+        loadedAt: 0,
+      },
+    });
+    return true;
+  }
+
+  // 汇总范围：窗口筛选用该窗口，全部用当前订阅有效期（接口必须给出起止时间）。
+  function logSummaryRange(filter) {
+    if (filter && filter !== "all") return logFilterRange(filter);
+    const active = state.snapshot ? state.snapshot.active : null;
+    return active ? subscriptionUsageRange(active, now()) : null;
+  }
+
+  /**
+   * 统计当前筛选范围的 token 总量与额度消耗：与窗口 token 统计共用首段补齐，
+   * 起点不在整点时先翻一小段消费日志，再叠加 /api/data/self 的整点聚合。
+   * 失败只影响这一行统计。
+   */
+  async function loadLogSummary({ force = false } = {}) {
+    const token = state.token;
+    if (!token) return;
+    const filter = state.logs.filter;
+    const range = logSummaryRange(filter);
+    // 记录请求时的区间起点：窗口在请求期间滚动的，旧结果要丢弃而不是挂到新窗口下。
+    const startSign = logRangeStart(range);
+    // 没有可用的统计区间（无订阅或窗口缺时间）：清掉旧数字，不显示误导性合计。
+    if (!range) {
+      // 数字已被清空，闸门一并失效：回到有区间的筛选时要重新统计，不能被旧闸门挡住。
+      logSummaryGate = { key: "", at: 0 };
+      // 在途请求同样作废：否则它可能在清空之后仍把旧筛选的结果写回来。
+      logSummarySeq += 1;
+      setState({ logs: { ...state.logs, summary: emptyLogSummary() } });
+      return;
+    }
+    const serverUrl = state.settings.serverUrl;
+    const key = targetKey(serverUrl, token);
+    // 同一账号、同一筛选与起点在复用窗口内不重复请求：打开弹窗会走到这里，而窗口首个
+    // 未闭合小时里首段日志不会进缓存，不设闸门就会每次重翻最多 10 页。
+    // 闸门必须在代次自增之前返回：命中时若推进代次，在途请求的结果会被丢弃，loading 会一直留着。
+    const gateKey = `${key}\u0000${filter}\u0000${startSign}`;
+    const stamp = now();
+    if (
+      !force &&
+      logSummaryGate.key === gateKey &&
+      stamp - logSummaryGate.at < LOG_SUMMARY_TTL_MS &&
+      // 闸门里的结果必须确实属于当前筛选：summary 被清空或已归属别的筛选时，
+      // 命中闸门直接返回会留下无归属的金额或加载态，这里改为重新统计。
+      state.logs.summary.filter === filter
+    ) {
+      return;
+    }
+    // 同一口径的请求仍在途时不再叠加：force 刷新与连续点击都不能把同一批日志翻两遍。
+    if (logSummaryInflightKey === gateKey) return;
+    logSummaryGate = { key: gateKey, at: stamp };
+    // 每次真正发起请求才推进代次：并发或已超时的旧请求不得覆盖本次结果。
+    const mySeq = ++logSummarySeq;
+    logSummaryInflightKey = gateKey;
+    setState({
+      logs: {
+        ...state.logs,
+        // 发起时先标记归属：切换筛选后旧结果不会以「统计中」或旧金额的形式留在界面。
+        summary: { ...state.logs.summary, filter, loading: true, error: null },
+      },
+    });
+    try {
+      // 与窗口 token 统计复用同一区间口径：/api/data/self 的 created_at 是整点桶，
+      // 起点不在整点时直接查询会漏掉起始不足一小时的用量，先用消费日志补齐首段。
+      // 内层 deadline 仍是 10 秒（用尽后不再发新页）；外层多等 2 秒，让最后一批在途请求返回。
+      const result = await withTimeout(
+        fetchUsageRange(serverUrl, token, range, now() + LOCAL_USAGE_TIMEOUT_MS),
+        LOG_SUMMARY_TIMEOUT_MS,
+        null,
+      );
+      // 超时只放弃等待，并交给下方 catch 清除「统计中」；原请求结果不会再写回。
+      if (!result) throw new SubscriptionError("timeout", "Usage summary timed out");
+      if (!result.ok) {
+        throw new SubscriptionError(
+          result && result.reason ? result.reason : "request-failed",
+          "Usage summary failed",
+        );
+      }
+      if (key !== targetKey(state.settings.serverUrl, state.token)) return;
+      // 筛选在请求期间变化或已有更新的合计请求时，丢弃旧范围的合计。
+      if (state.logs.filter !== filter || mySeq !== logSummarySeq) return;
+      // 窗口起点在请求期间滚动：旧区间的合计不能挂到新窗口下，解除加载态后交给滚动重载。
+      if (logRangeStart(logSummaryRange(filter)) !== startSign) {
+        setState({ logs: { ...state.logs, summary: { ...state.logs.summary, loading: false } } });
+        return;
+      }
+      setState({
+        logs: {
+          ...state.logs,
+          summary: {
+            filter,
+            loading: false,
+            tokens: result.used,
+            quota: result.quota,
+            requests: result.requests,
+            truncated: Boolean(result.truncated),
+            // 记录本次统计的区间：渲染时与当窗口比对，避免把上一窗口的合计当成当前值。
+            range: range ? { startTime: range.startTime, endTime: range.endTime } : null,
+            error: null,
+            at: now(),
+          },
+        },
+      });
+    } catch (error) {
+      if (key !== targetKey(state.settings.serverUrl, state.token)) return;
+      if (state.logs.filter !== filter || mySeq !== logSummarySeq) return;
+      // 区间已滚动的失败也不属于新窗口：只解除加载态，不把旧区间的错误写到新窗口上。
+      if (logRangeStart(logSummaryRange(filter)) !== startSign) {
+        setState({ logs: { ...state.logs, summary: { ...state.logs.summary, loading: false } } });
+        return;
+      }
+      const normalized =
+        error instanceof SubscriptionError
+          ? error
+          : new SubscriptionError("network", error instanceof Error ? error.message : String(error));
+      setState({
+        logs: {
+          ...state.logs,
+          summary: { ...state.logs.summary, filter, loading: false, error: normalized },
+        },
+      });
+    } finally {
+      // 同一口径的请求结束（成功、失败或已作废）才释放闸门；更新的口径仍可继续发起。
+      if (logSummaryInflightKey === gateKey) logSummaryInflightKey = "";
+    }
+  }
+
   function baseDelayMs() {
     const seconds = Math.max(MIN_REFRESH_SEC, Number(state.settings.refreshSec) || DEFAULT_SETTINGS.refreshSec);
     return seconds * 1000;
@@ -624,6 +1023,9 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
         refreshing: false,
         error: null,
       });
+      // 新快照的窗口集合可能已经变了：先把失效的筛选回退到「全部」，避免弹窗沿用一个
+      // 已经不存在、也拿不到区间的窗口。
+      ensureLogFilter();
       // 回填 token 用量：带超时与降频，失败只影响 token 一行，不改变已发布的结果。
       await collectLocalTokens(snapshot, { force: !silent });
       if (myEpoch !== epoch) return { ok: false, error: null, skipped: "superseded" };
@@ -686,6 +1088,8 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
         localUsageRetryUntil = 0;
         localUsageSeq += 1;
         localUsageHeadCache.clear();
+        // 窗口起点在新账号里可能重复，自动重载的占位也要清零，否则会挡住首次重载。
+        logRangeReloadKey = "";
       }
       history = recordSamples(history, snapshot.active, now());
       store.writeHistory(history);
@@ -709,6 +1113,8 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
     authBlocked = false;
     // 换了账号或站点，旧的提速计时不再有效。
     urgentSince = 0;
+    // 登录会清空列表状态（含合计）：闸门一并清零，否则同一账号重登后首次合计会被挡住。
+    logSummaryGate = { key: "", at: 0 };
     const settings = store.writeSettings({ serverUrl: normalized });
     // 同一账号重新登录时沿用旧数字；换账号时订阅标识不同，不会写进新快照。
     carryOverLocalTokens(snapshot);
@@ -723,6 +1129,8 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
       hasToken: true,
       refreshing: false,
       error: null,
+      // 换账号或重登后列表属于旧身份，重新进入列表页时再读取。
+      logs: emptyLogs(),
     });
     restartTimer();
     // 登录已完成、token 已落盘：token 用量改为后台回填，不再阻塞登录视图切换。
@@ -746,8 +1154,12 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
     localUsageRetryUntil = 0;
     localUsageSeq += 1;
     localUsageHeadCache.clear();
+    // 合计的闸门带账号性质：退出后重新登录时不能被上一轮的记录挡住首次统计。
+    logSummaryGate = { key: "", at: 0 };
     // 提醒记录同样带账号性质，不清掉会压制下一个账号的首次提醒。
     store.clearAlerts();
+    // 换账号后窗口起点可能重复，本次会话的自动重载标记也要清零，否则会挡住新账号的首次重载。
+    logRangeReloadKey = "";
     clearTimer();
     failures = 0;
     urgentSince = 0;
@@ -760,6 +1172,7 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
       phase: "idle",
       refreshing: false,
       error: null,
+      logs: emptyLogs(),
     });
   }
 
@@ -814,5 +1227,20 @@ export function createEngine({ store, fetchFn, now = () => Date.now() }) {
     listeners.clear();
   }
 
-  return { getState, subscribe, refresh, connect, clearToken, saveSettings, start, setActive, dispose };
+  return {
+    getState,
+    subscribe,
+    refresh,
+    connect,
+    clearToken,
+    saveSettings,
+    start,
+    setActive,
+    loadLogs,
+    setLogFilter,
+    loadLogSummary,
+    ensureLogFilter,
+    ensureLogsInRange,
+    dispose,
+  };
 }

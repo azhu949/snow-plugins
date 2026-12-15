@@ -41,6 +41,13 @@ export const MIN_REFRESH_SEC = 30;
 export const MAX_REFRESH_SEC = 3600;
 export const REFRESH_OPTIONS = [60, 180, 300, 900, 1800];
 
+// 请求记录每页条数：弹窗高度有限，20 条一页，底部用「上一页 / 下一页」替换当前页。
+export const LOG_PAGE_SIZE = 20;
+
+// 请求记录列表与合计共用的新鲜度窗口：超过它就视为过期，重开弹窗时列表重读第一页、
+// 合计重新统计，避免旧列表与旧计数配着刚重算的合计。
+export const LOG_FRESH_MS = 60 * 1000;
+
 // 入口按钮类名：翻译助手 `.st-launcher`、修复工作台 `.fx-chat-launcher` 之后排列。
 export const LAUNCHER_CLASS = "sq-launcher";
 export const PANEL_HOST_ID = "snow-subscription-meter-panel";

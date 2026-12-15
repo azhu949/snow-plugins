@@ -9,6 +9,7 @@ import {
   HOVER_OPEN_DELAY_MS,
   LAUNCHER_CLASS,
   LAUNCHER_WATCH_MS,
+  LOG_FRESH_MS,
   PANEL_GAP,
   PANEL_HOST_ID,
   PANEL_MARGIN,
@@ -21,6 +22,7 @@ import { formatPercent } from "../format.js";
 import { createT } from "../i18n.js";
 import { createStore } from "../store.js";
 import { iconMarkup } from "../ui/icons.js";
+import LogsDialog from "../ui/logs-dialog.js";
 import Panel from "../ui/panel.js";
 import TopMeter, { MeterTip } from "../ui/top-meter.js";
 import styles from "../../style.css";
@@ -166,6 +168,12 @@ function mount() {
   meterTipHost.hidden = true;
   document.body.append(meterTipHost);
 
+  // 请求记录弹窗：独立的大尺寸对话框，挂 body 下并覆盖整个应用窗口。
+  const logsHost = document.createElement("div");
+  logsHost.className = "sq-modal-host";
+  logsHost.hidden = true;
+  document.body.append(logsHost);
+
   let view = "main";
   let pinned = false;
   let pinnedStrip = store.readPinned();
@@ -185,6 +193,8 @@ function mount() {
           connect: (payload) => engine.connect(payload),
           clearToken: () => engine.clearToken(),
           saveSettings: (patch) => engine.saveSettings(patch),
+          loadLogs: (options) => void engine.loadLogs(options),
+          openLogs: openLogsDialog,
           setView: (next) => {
             view = next;
             pinned = true;
@@ -223,6 +233,81 @@ function mount() {
       }),
       panelHost,
     );
+  }
+
+  // 请求记录改为独立弹窗：打开时收起小浮层，关闭后焦点回到入口按钮。
+  let logsOpen = false;
+  // 关闭弹窗后把焦点还给入口，但跳过由此触发的「聚焦即展开浮层」。
+  let skipLauncherFocus = false;
+  // 卸载标志：cleanup 之后不再响应排队中的微任务，避免继续发起日志请求。
+  let disposed = false;
+
+  function renderLogsDialog() {
+    if (!logsOpen) return;
+    render(
+      h(LogsDialog, {
+        t,
+        state: engine.getState(),
+        actions: {
+          loadLogs: (options) => void engine.loadLogs(options),
+          refreshLogs: () => {
+            void engine.loadLogs({ reset: true });
+            // 用户点刷新表示要最新数字：绕过合计的复用窗口立即重取。
+            void engine.loadLogSummary({ force: true });
+          },
+          setLogFilter: (filter) => engine.setLogFilter(filter),
+          close: () => closeLogsDialog(),
+        },
+      }),
+      logsHost,
+    );
+  }
+
+  function openLogsDialog() {
+    if (logsOpen) return;
+    logsOpen = true;
+    closePanel(true);
+    logsHost.hidden = false;
+    // 快照可能已经换了一批窗口：先把失效的筛选回退到「全部」，再决定要不要读取列表。
+    engine.ensureLogFilter();
+    // 上次关闭后窗口可能已经滚动：先按当前快照补一次重载（内部会连带刷新合计），并记录是否已触发。
+    const reloaded = engine.ensureLogsInRange();
+    const logs = engine.getState().logs;
+    // 列表与合计共用同一新鲜度：从未读过或距上次读取超过 LOG_FRESH_MS 就重读第一页，
+    // 避免重开弹窗时看到几小时前的记录与计数，却配着刚重算的合计。
+    // 先触发加载再渲染，首帧就是加载态，不会闪一下空列表。
+    if (!logs.loading && (!logs.loadedAt || Date.now() - logs.loadedAt >= LOG_FRESH_MS)) {
+      void engine.loadLogs({ reset: true });
+    }
+    // 汇总与列表独立：没有触发重载时，每次打开仍刷新当前范围的合计（引擎内按同一窗口去重）。
+    if (!reloaded) void engine.loadLogSummary();
+    renderLogsDialog();
+    const dialog = logsHost.querySelector(".sq-modal");
+    if (dialog instanceof HTMLElement) {
+      try {
+        dialog.focus();
+      } catch {
+        // 聚焦失败不影响弹窗展示。
+      }
+    }
+  }
+
+  function closeLogsDialog() {
+    if (!logsOpen) return;
+    logsOpen = false;
+    logsHost.hidden = true;
+    render(null, logsHost);
+    // 焦点还给入口；入口若已是 activeElement，focus() 不会再派发 focus 事件，
+    // 因此用一次微任务兜底复位标志，避免下一次悬停 / 聚焦被错误跳过。
+    skipLauncherFocus = true;
+    try {
+      button.focus();
+    } catch {
+      // 入口已被宿主移除时忽略。
+    }
+    queueMicrotask(() => {
+      skipLauncherFocus = false;
+    });
   }
 
   function positionPanel() {
@@ -357,12 +442,40 @@ function mount() {
     pulseLauncher();
   }
 
+  // 自动重载不在状态派发中同步触发：loadLogs 会立刻 setState(loading)，在监听器里同步调用
+  // 会嵌套派发（同一轮里再跑一次 refreshView）。改到微任务，状态更新回到单层派发。
+  let logsRangeCheckQueued = false;
+  function queueLogsRangeCheck() {
+    if (logsRangeCheckQueued) return;
+    logsRangeCheckQueued = true;
+    queueMicrotask(() => {
+      logsRangeCheckQueued = false;
+      // 卸载后引擎已 dispose：排队中的检查不能再发起请求。
+      if (disposed || !logsOpen) return;
+      engine.ensureLogsInRange();
+      // 筛选窗口消失时引擎会把筛选回退到「全部」并清空列表：弹窗还开着就按新口径补一次。
+      const logs = engine.getState().logs;
+      if (!logs.loadedAt && !logs.loading && !logs.error) {
+        void engine.loadLogs({ reset: true });
+        void engine.loadLogSummary();
+      }
+    });
+  }
+
   function refreshView() {
     // 浮层隐藏时不预渲染：状态变化只更新入口，下次打开再渲染，避免后台空转。
     updateLauncher();
     evaluateAlerts(engine.getState());
     renderMeter();
     if (meterTipVisible) renderMeterTip();
+    // 退出登录或更换服务地址后列表已失效，直接收起弹窗。
+    if (logsOpen && !engine.getState().hasToken) closeLogsDialog();
+    if (logsOpen) {
+      // 弹窗打开期间窗口可能滚动：筛选项已指向新窗口，列表仍是旧区间，先补一次重载再重绘。
+      // 重载本身会触发新的状态派发，这里只排队，不在本轮监听器里同步执行。
+      queueLogsRangeCheck();
+      renderLogsDialog();
+    }
     if (!panelHost.hidden) {
       renderPanel();
       // 加载态、错误行与窗口列表都会改变高度，渲染后必须按新高度重新定位。
@@ -492,6 +605,8 @@ function mount() {
   engine.subscribe(() => refreshView());
 
   function openPanel() {
+    // 请求记录弹窗是模态层：弹窗打开期间任何路径都不得在背后展开小浮层。
+    if (logsOpen) return;
     if (!panelHost.hidden) return;
     panelHost.hidden = false;
     renderPanel();
@@ -527,6 +642,7 @@ function mount() {
   // keepPinned 为 false 表示键盘或程序化激活（click 的 detail 为 0）：此时展开后不钉住，
   // 焦点移出即收起；已由 focus 展开的浮层再次激活则直接收起，避免按键无反馈。
   function togglePanel(keepPinned) {
+    if (logsOpen) return;
     if (openTimer) {
       clearTimeout(openTimer);
       openTimer = 0;
@@ -569,6 +685,13 @@ function mount() {
   }
 
   function scheduleOpen() {
+    // 弹窗打开时入口仍可能被程序化聚焦：不在遮罩背后展开小浮层。
+    if (logsOpen) return;
+    // 关闭弹窗后归还焦点时不再展开浮层，避免刚关弹窗就弹出小面板。
+    if (skipLauncherFocus) {
+      skipLauncherFocus = false;
+      return;
+    }
     // 鼠标从浮层移回按钮时先取消待关闭的计时，再判断是否需要打开。
     if (closeTimer) {
       clearTimeout(closeTimer);
@@ -612,9 +735,15 @@ function mount() {
   }
 
   function onDocumentKeyDown(event) {
-    if (event.key === "Escape" && !panelHost.hidden) {
-      closePanel(true);
+    if (event.key !== "Escape") return;
+    // 弹窗优先于小浮层：Esc 先收起弹窗，并阻止同一按键落到被遮挡的聊天框或宿主快捷键。
+    if (logsOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeLogsDialog();
+      return;
     }
+    if (!panelHost.hidden) closePanel(true);
   }
 
   button.addEventListener("mouseenter", scheduleOpen);
@@ -736,6 +865,8 @@ function mount() {
   engine.start();
 
   function cleanup() {
+    disposed = true;
+    logsOpen = false;
     engine.dispose();
     clearInterval(watchTimer);
     if (placeTimer) clearTimeout(placeTimer);
@@ -754,6 +885,8 @@ function mount() {
     button.remove();
     panelHost.remove();
     meterHost.remove();
+    render(null, logsHost);
+    logsHost.remove();
     hideMeterTipNow();
     meterTipHost.remove();
     if (injectedStyle) injectedStyle.remove();

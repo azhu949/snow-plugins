@@ -19,24 +19,12 @@ import {
 } from "../format.js";
 import { durationSuffixes } from "../i18n.js";
 import { Icon } from "./icons.js";
+import { errorMessage, quotaAmountText, resolveQuotaDisplay } from "./shared.js";
 
 function statusLabel(t, status) {
   const key = `status.${String(status || "").toLowerCase()}`;
   const label = t(key);
   return label === key ? String(status || "") : label;
-}
-
-function errorMessage(t, error) {
-  if (!error) return "";
-  if (error.code === "unauthorized") return t("error.unauthorized");
-  if (error.code === "rate-limit") return t("error.rateLimit");
-  if (error.code === "http") return t("error.http", { status: error.status });
-  if (error.code === "api") return t("error.api", { message: error.message });
-  if (error.code === "network") return t("error.network", { message: error.message });
-  if (error.code === "invalid-url") return t("login.invalidUrl");
-  if (error.code === "insecure-url") return t("error.insecureUrl");
-  if (error.code === "missing-token") return t("login.required");
-  return error.message || t("error.shape");
 }
 
 function QuotaBar({ value, mode }) {
@@ -123,21 +111,13 @@ function MainView({ t, state, actions }) {
   const shownIsActive = Boolean(active && shown && String(shown.id) === String(active.id));
   const plan = shown && shown.plan ? shown.plan : null;
   // 展示口径：TOKENS 直接显示原始额度；其余按 quota_per_unit 换算成站点币种。
-  const quotaPerUnit =
-    snapshot && typeof snapshot.quotaPerUnit === "number" && snapshot.quotaPerUnit > 0
-      ? snapshot.quotaPerUnit
-      : null;
-  const displayType = String((snapshot && snapshot.quotaDisplayType) || "").trim().toUpperCase();
-  const tokensMode = displayType === "TOKENS";
-  const currency = resolveCurrency(displayType, plan ? plan.currency : "");
+  const display = resolveQuotaDisplay(snapshot, plan);
   // 换算比例未知时不输出金额，避免按错误除数展示。
-  const amountsUnknown = !tokensMode && quotaPerUnit === null;
+  const amountsUnknown = display.amountsUnknown;
   // 时长文案跟随界面语言：英文用 h/m，中文用「小时 / 分钟」。
   const durationUnits = durationSuffixes(t);
   function amountText(quota) {
-    if (tokensMode) return t("panel.tokens", { amount: fullNumber(quota) });
-    const value = quotaToAmount(quota, quotaPerUnit);
-    return value === null ? "—" : formatMoney(value, currency);
+    return quotaAmountText(t, display, quota);
   }
   // 快照可能来自几小时前的缓存：剩余天数与过期判断按当前时间重算，不直接用解析时的结果。
   const nowSeconds = Math.floor(Date.now() / 1000);
@@ -568,26 +548,29 @@ function MainView({ t, state, actions }) {
             );
           }),
     ),
-    planList.length > 0 || (shown.windows.length > 0 && canCopySummary)
-      ? h(
-          "div",
-          { class: "sq-actions-row" },
-          planList.length > 0
-            ? h(
-                "button",
-                { type: "button", class: "sq-text-btn", onClick: () => actions.setView("plans") },
-                t("panel.viewPlans", { count: planList.length }),
-              )
-            : null,
-          shown.windows.length > 0 && canCopySummary
-            ? h(
-                "button",
-                { type: "button", class: "sq-text-btn", onClick: () => void copySummary() },
-                copied ? t("panel.copied") : t("panel.copySummary"),
-              )
-            : null,
-        )
-      : null,
+    h(
+      "div",
+      { class: "sq-actions-row" },
+      h(
+        "button",
+        { type: "button", class: "sq-text-btn", onClick: () => actions.openLogs() },
+        t("panel.viewLogs"),
+      ),
+      planList.length > 0
+        ? h(
+            "button",
+            { type: "button", class: "sq-text-btn", onClick: () => actions.setView("plans") },
+            t("panel.viewPlans", { count: planList.length }),
+          )
+        : null,
+      shown.windows.length > 0 && canCopySummary
+        ? h(
+            "button",
+            { type: "button", class: "sq-text-btn", onClick: () => void copySummary() },
+            copied ? t("panel.copied") : t("panel.copySummary"),
+          )
+        : null,
+    ),
     amountsUnknown ? h("p", { class: "sq-hint" }, t("panel.rateUnknown")) : null,
     // 本机 token 一列无法给出时按原因提示：未授权、宿主不支持、读取失败含义不同。
     localTokensHint ? h("p", { class: "sq-hint" }, t(localTokensHint)) : null,
