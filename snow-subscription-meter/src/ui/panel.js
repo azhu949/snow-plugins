@@ -119,6 +119,16 @@ function MainView({ t, state, actions }) {
   function amountText(quota) {
     return quotaAmountText(t, display, quota);
   }
+  // 订阅累计口径统一到订阅有效期：与 token 同区间的站点 Σquota 为准。
+  // 站点的 subscription.amount_used 会在配额窗口重置时被清零，不能代表订阅期累计；
+  // 非生效订阅没有用量结果、或用量读取失败时，仍回退到站点的 amount_used。
+  function subscriptionUsedQuota(sub) {
+    const local = sub && sub.localTokens;
+    if (local && local.ok && local.used > 0 && Number.isFinite(Number(local.quota))) {
+      return Math.max(0, Number(local.quota));
+    }
+    return Number(sub && sub.used) || 0;
+  }
   // 快照可能来自几小时前的缓存：剩余天数与过期判断按当前时间重算，不直接用解析时的结果。
   const nowSeconds = Math.floor(Date.now() / 1000);
   const secondsLeft = shown && shown.endTime > 0 ? shown.endTime - nowSeconds : 0;
@@ -282,13 +292,14 @@ function MainView({ t, state, actions }) {
 
   const planTitle =
     (plan && plan.title) || shown.group || t("panel.planFallback", { id: shown.planId || shown.id || "-" });
-  const totalUsedText = amountText(shown.used);
   // 当前订阅有效期内的站点 token 累计：只对生效订阅展示，切换查看其它订阅时不借用。
   // 站点按小时聚合，订阅刚开始还没有可用小时行时不显示，避免出现「0 tokens」。
   const activeLocalTotal =
     shownIsActive && shown.localTokens && shown.localTokens.ok && shown.localTokens.used > 0
       ? shown.localTokens
       : null;
+  // 累计金额与 token 取同一区间：订阅有效期内的站点用量合计，不再使用可能被站点清零的 amount_used。
+  const totalUsedText = amountText(subscriptionUsedQuota(shown));
   const totalTokenText = activeLocalTotal
     ? t(activeLocalTotal.truncated ? "panel.tokensIncomplete" : "panel.totalTokens", {
         tokens: formatTokens(activeLocalTotal.used),
@@ -412,7 +423,7 @@ function MainView({ t, state, actions }) {
                     h(
                       "span",
                       { class: "sq-sub-item-meta" },
-                      t("panel.otherUsed", { amount: amountText(item.used) }),
+                      t("panel.otherUsed", { amount: amountText(subscriptionUsedQuota(item)) }),
                     ),
                   ),
                 ),
