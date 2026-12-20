@@ -83,20 +83,12 @@ function PanelHeader({ t, title, onBack, onClose, children }) {
 function MainView({ t, state, actions }) {
   // 打开浮层期间每 30 秒重算一次预测剩余时长，倒计时不会停在刷新那一刻。
   const [, setClockTick] = useState(0);
-  const [copied, setCopied] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [selectedId, setSelectedId] = useState("");
-  const copyTimer = useRef(0);
   useEffect(() => {
     const id = window.setInterval(() => setClockTick((value) => value + 1), 30000);
     return () => window.clearInterval(id);
   }, []);
-  useEffect(
-    () => () => {
-      if (copyTimer.current) window.clearTimeout(copyTimer.current);
-    },
-    [],
-  );
 
   const { snapshot, error, refreshing, cachedAt } = state;
   const active = snapshot ? snapshot.active : null;
@@ -156,7 +148,7 @@ function MainView({ t, state, actions }) {
     return t("panel.planFallback", { id: subscription.planId || subscription.id || "-" });
   }
 
-  // 余量最低的窗口：顶部提示与复制摘要都以它为准。
+  // 余量最低的窗口：顶部提示以它为准。
   function lowestRemainingWindow(target) {
     if (!target || !Array.isArray(target.windows)) return null;
     let lowest = null;
@@ -201,39 +193,6 @@ function MainView({ t, state, actions }) {
         t("panel.relogin"),
       ),
     );
-  }
-
-  // 复制摘要：各窗口剩余百分比 + 第一个带重置时间的窗口，方便贴给别人。
-  function summaryText() {
-    if (!shown) return "";
-    const parts = shown.windows
-      .map((item) => {
-        if (typeof item.remainingPercent !== "number") return "";
-        return `${windowKeyLabel(t, item.key, durationUnits)} ${Math.round(item.remainingPercent * 100)}%`;
-      })
-      .filter(Boolean);
-    const resetWindow = shown.windows.find(
-      (item) => item.endTime > 0 && typeof item.remainingPercent === "number",
-    );
-    if (resetWindow) {
-      parts.push(
-        t("panel.summaryReset", {
-          window: windowKeyLabel(t, resetWindow.key, durationUnits),
-          time: formatSlashDateTime(resetWindow.endTime),
-        }),
-      );
-    }
-    return parts.join(" · ");
-  }
-
-  async function copySummary() {
-    const text = summaryText();
-    if (!text) return;
-    const ok = await actions.copySummary(text);
-    if (!ok) return;
-    setCopied(true);
-    if (copyTimer.current) window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
   }
 
   if (!snapshot) {
@@ -314,8 +273,6 @@ function MainView({ t, state, actions }) {
     shownIsActive && !snapshot.localTokensError && Boolean(snapshot.localTokensPartial);
   // 到期前一周内给出续费引导：只跳转站点，不做任何写操作。
   const renewSoon = Boolean(shown.endTime > 0 && secondsLeft <= 7 * 86400);
-  // 只有拿到剩余百分比才有可复制的摘要内容。
-  const canCopySummary = shown.windows.some((item) => typeof item.remainingPercent === "number");
 
   return h(
     "div",
@@ -360,7 +317,7 @@ function MainView({ t, state, actions }) {
           ),
           h(
             "button",
-            { type: "button", class: "sq-text-btn", onClick: () => actions.openSite() },
+            { type: "button", class: "sq-text-btn", onClick: () => actions.openSite("/profile") },
             t("panel.openSite"),
           ),
         )
@@ -574,13 +531,12 @@ function MainView({ t, state, actions }) {
             t("panel.viewPlans", { count: planList.length }),
           )
         : null,
-      shown.windows.length > 0 && canCopySummary
-        ? h(
-            "button",
-            { type: "button", class: "sq-text-btn", onClick: () => void copySummary() },
-            copied ? t("panel.copied") : t("panel.copySummary"),
-          )
-        : null,
+      // 前往站点：常驻入口，按设置里的服务地址打开站点首页，只跳转不写数据。
+      h(
+        "button",
+        { type: "button", class: "sq-text-btn", onClick: () => actions.openSite() },
+        t("panel.openSite"),
+      ),
     ),
     amountsUnknown ? h("p", { class: "sq-hint" }, t("panel.rateUnknown")) : null,
     // 本机 token 一列无法给出时按原因提示：未授权、宿主不支持、读取失败含义不同。

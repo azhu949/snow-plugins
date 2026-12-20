@@ -202,31 +202,14 @@ function mount() {
             positionPanel();
           },
           // 只跳转站点页面，不做任何写操作（续费 / 重置仍在站点完成）。
-          openSite: () => {
+          // path 用相对站点根目录的常量路径：省略即站点首页，续费引导传 "/profile"。
+          openSite: (path = "") => {
             const { serverUrl } = engine.getState().settings;
             try {
-              window.open(`${serverUrl}/profile`, "_blank", "noopener,noreferrer");
+              window.open(`${serverUrl}${path}`, "_blank", "noopener,noreferrer");
             } catch {
               // 打开失败时用户可手动访问站点。
             }
-          },
-          // 复制摘要：优先用脚本剪贴板能力，回退到 navigator.clipboard。
-          copySummary: async (text) => {
-            const value = String(text || "");
-            if (!value) return false;
-            try {
-              if (typeof GM_setClipboard === "function") {
-                GM_setClipboard(value);
-                return true;
-              }
-              if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-                await navigator.clipboard.writeText(value);
-                return true;
-              }
-            } catch {
-              // 复制失败时由界面保持原按钮文案。
-            }
-            return false;
           },
           close: () => closePanel(true),
         },
