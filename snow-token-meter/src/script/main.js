@@ -1,7 +1,8 @@
 // 客户端脚本入口：注入样式、初始化引擎、挂载悬浮胶囊（或顶栏徽标）与浮层。
-// 脚本插件没有面板容器，界面由脚本自建：顶栏形态把徽标挂在 topbar.actions 插槽，
-// 悬浮形态直接挂到 body —— 顶栏卡片的 backdrop-filter 会成为 fixed 的包含块，
-// 使按视口坐标算出的 left/top 被当成卡片内坐标，默认位与拖动都会错位。
+// 脚本插件没有面板容器，界面由脚本自建：顶栏形态把徽标挂在顶栏动作按钮组最左侧
+// （检查点时间轴按钮存在时即其左侧），找不到标准顶栏时退回悬浮胶囊 —— 顶栏卡片的
+// backdrop-filter 会成为 fixed 的包含块，使按视口坐标算出的 left/top 被当成卡片内坐标，
+// 默认位与拖动都会错位。
 // 浮层挂在 body 下的独立 Preact root，关闭时只隐藏不卸载。
 import { h, render } from "preact";
 import { STORAGE_KEYS } from "../constants.js";
@@ -16,11 +17,23 @@ import styles from "../../style.css";
 
 const BADGE_HOST_ID = "snow-token-meter-badge";
 const PANEL_HOST_ID = "snow-token-meter-panel";
-const TOPBAR_SLOT = "topbar.actions";
+// 单实例令牌：宿主热更新或重复注入会各建一套徽标，顶栏就会出现两个同款胶囊。
+const OWNER_ELEMENT_ID = "snow-token-meter-owner";
+// 顶栏形态的落点：顶栏动作按钮组最左侧（时间轴按钮存在时即其左侧），找不到顶栏时退回悬浮兜底。
+// 动作按钮（时间轴 / 待办 / 代码库）都是条件渲染，按文档顺序取最左侧已渲染的节点作锚点，
+// 保证时间轴出现或消失时徽标都停在按钮组之前，不会被反复搬动。
+const TOPBAR_MAIN_SELECTOR = ".top-bar-main";
+const TOPBAR_TIMELINE_SELECTOR = ".top-bar-timeline-menu";
+const TOPBAR_TRAILING_SELECTOR = ".top-bar-main-trailing";
+const TOPBAR_ACTION_ANCHOR_SELECTOR = [
+  TOPBAR_TIMELINE_SELECTOR,
+  ".top-bar-todo-menu",
+  ".top-bar-codebase-sync",
+  TOPBAR_TRAILING_SELECTOR,
+].join(", ");
 const TOPBAR_ANCHOR = "topbar";
 // 宿主 React 重渲染后补挂的防抖窗口：太短会与宿主渲染互相推挤，太长会明显闪烁。
 const REMOUNT_DEBOUNCE_MS = 100;
-const STREAM_REFRESH_DELAY_MS = 1500;
 const DRAG_THRESHOLD_PX = 3;
 const PANEL_MAX_WIDTH = 400;
 const PANEL_MIN_WIDTH = 240;
@@ -45,6 +58,13 @@ const BADGE_TIP_DELAY = 110;
 // 首屏顶栏可能晚于脚本注入：在有界次数内重试挂载，避免错过 context 事件后徽标一直缺席。
 const MOUNT_RETRY_MS = 200;
 const MOUNT_RETRY_LIMIT = 20;
+// 顶栏落点缺失后的宽限期：首屏先隐藏等待，超时仍缺失才退回悬浮形态，避免一启动就压住宿主按钮。
+const TOPBAR_GRACE_MS = 1200;
+// 形态自愈的轮询间隔：顶栏形态只允许出现在顶栏动作按钮组最左侧。首屏时设置尚未 hydrate、
+// 宿主 React 重渲染后把外部节点连同位置一起丢掉，都由这个低频校验就地纠正。
+const DISPLAY_GUARD_MS = 3000;
+// compareDocumentPosition 的 FOLLOWING 位：锚点排在徽标之后。写成常量，沙箱里取不到 Node 也能用。
+const DOCUMENT_POSITION_FOLLOWING = 0x04;
 
 function log(...args) {
   try {
@@ -71,16 +91,16 @@ function currentViewId() {
   }
 }
 
-function findSlot() {
-  try {
-    if (typeof snow !== "undefined" && typeof snow.slot === "function") {
-      const slot = snow.slot(TOPBAR_SLOT);
-      if (slot && typeof slot.append === "function") return slot;
-    }
-  } catch {
-    // 宿主不支持插槽 API 时走 DOM 回退。
-  }
-  return document.querySelector(`[data-snow-slot="${TOPBAR_SLOT}"]`);
+// 顶栏形态的插入点：顶栏动作按钮组最左侧——检查点时间轴按钮存在时即其左侧。
+// 时间轴 / 待办 / 代码库按钮都是条件渲染（空会话时时间轴不渲染、无待办时待办按钮不渲染），
+// 按文档顺序取最左侧已渲染的节点作锚点，时间轴出现或消失时徽标都停在按钮组之前，不会被搬动；
+// 都未渲染时退到 trailing 之前，再没有就挂到 top-bar-main 末尾。
+// 找不到 .top-bar-main（宿主改结构 / 没渲染标准顶栏）时返回 null，由调用方退回悬浮形态。
+function findTopbarInsertPoint() {
+  const main = document.querySelector(TOPBAR_MAIN_SELECTOR);
+  if (!main) return null;
+  const anchor = main.querySelector(TOPBAR_ACTION_ANCHOR_SELECTOR) || null;
+  return { parent: anchor ? anchor.parentElement || main : main, anchor };
 }
 
 function findAnchor() {
@@ -95,7 +115,7 @@ function findAnchor() {
   return document.querySelector(`[data-snow-anchor="${TOPBAR_ANCHOR}"]`);
 }
 
-// 只在需要时创建元素并同步文本：徽标不经过 Preact，避免顶栏插槽里的节点被宿主重建。
+// 只在需要时创建元素并同步文本：徽标不经过 Preact，避免顶栏里的节点被宿主重建。
 function createBadge() {
   const host = document.createElement("div");
   host.id = BADGE_HOST_ID;
@@ -119,8 +139,8 @@ function createBadge() {
 
   host.append(button);
 
-  // 徽标悬停浮层与徽标同级挂在 body 下：fixed 定位不受顶栏插槽的 transform /
-  // backdrop-filter 影响，也不占用插槽布局。文本一律转义后写入。
+  // 徽标悬停浮层与徽标同级挂在 body 下：fixed 定位不受顶栏的 transform /
+  // backdrop-filter 影响，也不占用顶栏布局。文本一律转义后写入。
   const tip = document.createElement("div");
   tip.className = "tm-badge-tip";
   tip.setAttribute("role", "tooltip");
@@ -158,6 +178,127 @@ function mount() {
     return;
   }
 
+  // 单实例：宿主热更新 / 重复注入时每个实例都会建一套徽标（顶栏出现两个同款胶囊）。
+  // 先清掉遗留节点，再在 head 放一枚 owner 令牌：后启动的实例接管，旧实例在自检时自行退出。
+  const OWNER_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  document
+    .querySelectorAll(`#${BADGE_HOST_ID}, #${PANEL_HOST_ID}, .tm-badge-tip`)
+    .forEach((node) => node.remove());
+  const staleOwner = document.getElementById(OWNER_ELEMENT_ID);
+  if (staleOwner) staleOwner.remove();
+  const ownerElement = document.createElement("meta");
+  ownerElement.id = OWNER_ELEMENT_ID;
+  ownerElement.setAttribute("data-tm-owner", OWNER_ID);
+  (document.head || document.documentElement).append(ownerElement);
+
+  // 单实例判定：令牌缺失（宿主重建 head、其它脚本清理）不等于被接管 ——
+  // 先把属于自己的令牌补回 head 再继续工作；只有「令牌存在且不是本实例」才是真正被接管。
+  // 补写失败也不能自杀：宁可少一层去重，也要让唯一实例继续提供服务。
+  function ownsInstance() {
+    const current = document.getElementById(OWNER_ELEMENT_ID);
+    if (!current) {
+      try {
+        if (!ownerElement.isConnected) {
+          (document.head || document.documentElement).append(ownerElement);
+        }
+      } catch {
+        // head 不可写时保持运行，绝不因令牌问题退役。
+      }
+      return true;
+    }
+    return current.getAttribute("data-tm-owner") === OWNER_ID;
+  }
+
+  // 被更新的实例接管后，本实例停止活动并摘掉自己的节点，避免顶栏留下第二套徽标。
+  // 宿主不提供 snow.off：context 订阅无法注销，因此必须让所有入口在 disposed 后空转，
+  // 同时收回本实例自己加的监听 / 计时器 / 注入样式，否则它们会在退役后把徽标插回 DOM。
+  function retireInstance() {
+    if (disposed) return;
+    disposed = true;
+    if (displayGuardTimer) {
+      clearInterval(displayGuardTimer);
+      displayGuardTimer = 0;
+    }
+    // 未触发的补挂 / 观察 / 去抖计时器：它们都可能在退役后把已摘下的节点插回。
+    if (observeTimer) {
+      clearTimeout(observeTimer);
+      observeTimer = 0;
+    }
+    if (mountRetry) {
+      clearTimeout(mountRetry);
+      mountRetry = 0;
+    }
+    if (floatPersistTimer) {
+      clearTimeout(floatPersistTimer);
+      floatPersistTimer = 0;
+    }
+    if (badgeTipTimer) {
+      clearTimeout(badgeTipTimer);
+      badgeTipTimer = 0;
+    }
+    if (morphTimer) {
+      clearTimeout(morphTimer);
+      morphTimer = 0;
+    }
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = 0;
+    }
+    if (pulseTimers.tokens) {
+      clearTimeout(pulseTimers.tokens);
+      pulseTimers.tokens = 0;
+    }
+    if (pulseTimers.cost) {
+      clearTimeout(pulseTimers.cost);
+      pulseTimers.cost = 0;
+    }
+    badgeObserver.disconnect();
+    bodyObserver.disconnect();
+    observedAnchor = null;
+    removeDragListeners();
+    window.removeEventListener("resize", onWindowResize);
+    window.removeEventListener("scroll", hideBadgeTip, true);
+    document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    document.removeEventListener("keydown", onDocumentKeyDown, true);
+    badgeButton.removeEventListener("click", onBadgeClick);
+    badgeButton.removeEventListener("pointerdown", onBadgePointerDown);
+    badgeButton.removeEventListener("mouseenter", showBadgeTip);
+    badgeButton.removeEventListener("mouseleave", hideBadgeTip);
+    badgeButton.removeEventListener("focus", showBadgeTip);
+    badgeButton.removeEventListener("blur", hideBadgeTip);
+    badgeHost.classList.remove("is-float", "is-detached", "is-open", "is-dragging");
+    badgeHost.remove();
+    panelHost.remove();
+    badge.tip.remove();
+    try {
+      render(null, panelHost);
+    } catch {
+      // 面板已卸载。
+    }
+    try {
+      unsubscribe();
+    } catch {
+      // 订阅已失效。
+    }
+    try {
+      engine.dispose();
+    } catch {
+      // 引擎已释放。
+    }
+    if (injectedStyle) injectedStyle.remove();
+  }
+
+  // 入口统一守卫：被更新的实例接管后立即退役并返回 false。
+  // 只靠 3 秒形态校验不够 —— 旧实例的 observer / 补挂定时器会先一步把已摘下的节点插回去。
+  function activeInstance() {
+    if (disposed) return false;
+    if (!ownsInstance()) {
+      retireInstance();
+      return false;
+    }
+    return true;
+  }
+
   const injectedStyle = injectStyles(styles);
 
   const api = createScriptApi();
@@ -181,12 +322,13 @@ function mount() {
   let view = { name: "main" };
   let lastLocale = currentLocale();
   let lastViewId = currentViewId();
-  let streamTimer = 0;
   let observeTimer = 0;
-  let suppressTimer = 0;
   let mountRetry = 0;
   let mountAttempts = 0;
   let floatPersistTimer = 0;
+  let displayGuardTimer = 0;
+  // 拖动收尾的点击抑制计时器：必须显式声明 —— 先读后写的隐式全局在任何模式下都会抛 ReferenceError。
+  let suppressTimer = 0;
   let suppressToggle = false;
   let drag = null;
   // 徽标浮层的显示状态与延迟计时器：与徽标同生命周期。
@@ -198,9 +340,11 @@ function mount() {
   const pulseTimers = { tokens: 0, cost: 0 };
   let lastTokensValue = null;
   let lastCostText = "";
-  let streaming = false;
   let observedAnchor = null;
   let disposed = false;
+  // 顶栏落点降级："" 正常；"float" 找不到顶栏落点，已退回悬浮形态。
+  let topbarFallback = "";
+  let topbarMissingSince = 0;
 
   // 系统级「减少动态效果」：morph 直接跳过，不与用户偏好对抗。
   function prefersReducedMotion() {
@@ -212,23 +356,6 @@ function mount() {
     } catch {
       return false;
     }
-  }
-
-  // 宿主 context 是流式状态的唯一真相：stream-start / stream-end 只是即时通知，
-  // 脚本补挂或视图重建后仍要能从 context 取回当前状态。
-  function readStreaming() {
-    try {
-      return Boolean(snow.context && snow.context.isStreaming);
-    } catch {
-      return false;
-    }
-  }
-
-  function setStreaming(next) {
-    const value = Boolean(next);
-    if (streaming === value) return;
-    streaming = value;
-    badgeHost.classList.toggle("is-streaming", value);
   }
 
   // 数值脉冲：移除类 → 强制一次重排 → 再加回，同一动画可以连续重放。
@@ -250,10 +377,29 @@ function mount() {
     return settings && settings.displayMode === "float" ? "float" : "topbar";
   }
 
-  // 悬浮形态的 fixed 定位必须相对视口：徽标挂在 body；顶栏形态才用插槽。
-  // 插槽取不到时返回 null，由补挂逻辑等待宿主重建顶栏。
-  function badgeParentOf(mode) {
-    return mode === "float" ? document.body : findSlot();
+  // 悬浮形态包含显式设置与顶栏落点缺失后的降级形态：拖拽、坐标持久化都按悬浮处理。
+  function floatLike() {
+    return readDisplayMode() === "float" || topbarFallback === "float";
+  }
+
+  // 徽标是否已经落在插入点上：有锚点时要求「在锚点之前」而不是「紧邻锚点」——
+  // 订阅余量等插件插到两者之间时，紧邻判定会把它反复推走，形成两个胶囊持续闪烁的无限重排。
+  function isAtInsertPoint(point) {
+    if (badgeHost.parentElement !== point.parent) return false;
+    // 无锚点时是兜底追加，只比较父容器：其它插件继续往末尾追加时不会把徽标反复搬到末尾。
+    if (!point.anchor) return true;
+    // 锚点是徽标自身时 compareDocumentPosition 返回 0，提前认作已就位，避免无意义搬动。
+    if (point.anchor === badgeHost) return true;
+    return (badgeHost.compareDocumentPosition(point.anchor) & DOCUMENT_POSITION_FOLLOWING) !== 0;
+  }
+
+  // 把徽标放进顶栏（顶栏动作按钮组最左侧）。返回实际落点，找不到落点时返回 null。
+  function placeBadgeInTopbar() {
+    if (disposed) return null;
+    const point = findTopbarInsertPoint();
+    if (!point) return null;
+    if (!isAtInsertPoint(point)) point.parent.insertBefore(badgeHost, point.anchor);
+    return point;
   }
 
   /* ------------------------------ 徽标渲染 ------------------------------ */
@@ -287,6 +433,8 @@ function mount() {
 
   function badgeWarnings() {
     const list = [];
+    // 找不到顶栏落点时已经退回悬浮形态：把原因放进信息卡，避免用户只看到位置变化。
+    if (topbarFallback === "float") list.push(t("tm.warn.topbarMissing"));
     const settings = snapshot.settings || {};
     const catalog = snapshot.catalog || {};
     if (catalog.error) list.push(t("tm.warn.catalog", { message: catalog.error }));
@@ -561,26 +709,8 @@ function mount() {
     };
   }
 
-  function applyDisplayMode() {
-    const isFloat = readDisplayMode() === "float";
-    if (!isFloat) {
-      const slot = findSlot();
-      if (!slot) {
-        // 顶栏插槽暂时缺失（首屏或宿主重建顶栏）：先保持悬浮态与现有坐标，
-        // 避免徽标以 position: relative 掉到页面末尾，等补挂后归位。
-        badgeHost.classList.add("is-float");
-        if (badgeHost.parentElement !== document.body) document.body.append(badgeHost);
-        scheduleMountRetry();
-        return;
-      }
-      badgeHost.classList.remove("is-float");
-      if (badgeHost.parentElement !== slot) slot.append(badgeHost);
-      clearInlinePosition();
-      return;
-    }
-    badgeHost.classList.add("is-float");
-    if (badgeHost.parentElement !== document.body) document.body.append(badgeHost);
-    // 拖动中的坐标由 onDragMove 直接写入：此时重排会把徽标弹回保存位置。
+  // 悬浮形态的坐标：拖动中由 onDragMove 直接写入，此时重排会把徽标弹回保存位置。
+  function applyFloatPlacement() {
     if (drag && drag.moved) return;
     const position = snapshot.settings && snapshot.settings.floatPosition;
     const fitted =
@@ -604,6 +734,64 @@ function mount() {
       badgeHost.style.top = `${(placement && placement.top) || FALLBACK_FLOAT_TOP}px`;
     }
     if (open) positionPanel();
+  }
+
+  // 降级状态只在变化时写一次：告警圆点与悬停浮层要立刻反映，guard 每 3 秒重算不应重复刷日志。
+  function setTopbarFallback(next) {
+    if (topbarFallback === next) return;
+    topbarFallback = next;
+    if (next === "float") {
+      log("[Token 用量仪表] 未找到顶栏落点，徽标已退回悬浮形态");
+    }
+    renderBadge();
+  }
+
+  // 顶栏落点缺失时统一从这里降级：宽限期内继续隐藏等待首屏顶栏，
+  // 宽限期结束仍找不到才退回可见的悬浮形态，避免宿主一改结构徽标就永久不可见。
+  function applyTopbarFallback() {
+    if (!topbarMissingSince) topbarMissingSince = Date.now();
+    const expired = Date.now() - topbarMissingSince >= TOPBAR_GRACE_MS;
+    badgeHost.classList.add("is-float");
+    badgeHost.classList.toggle("is-detached", !expired);
+    if (badgeHost.parentElement !== document.body) document.body.append(badgeHost);
+    if (!expired) return;
+    applyFloatPlacement();
+    setTopbarFallback("float");
+  }
+
+  function applyDisplayMode() {
+    if (!activeInstance()) return;
+    const isFloat = readDisplayMode() === "float";
+    if (!isFloat) {
+      const point = placeBadgeInTopbar();
+      if (point) {
+        const hadFloat = badgeHost.classList.contains("is-float");
+        badgeHost.classList.remove("is-float", "is-detached");
+        // 只在从悬浮切回来时清坐标：位置正确时不做无谓的 style 写入。
+        if (hadFloat) clearInlinePosition();
+        topbarMissingSince = 0;
+        mountAttempts = 0;
+        setTopbarFallback("");
+        return;
+      }
+      applyTopbarFallback();
+      scheduleMountRetry();
+      return;
+    }
+    topbarMissingSince = 0;
+    setTopbarFallback("");
+    badgeHost.classList.remove("is-detached");
+    badgeHost.classList.add("is-float");
+    if (badgeHost.parentElement !== document.body) document.body.append(badgeHost);
+    applyFloatPlacement();
+  }
+
+  // 顶栏形态的自愈：宿主 React 重渲染会把外部节点连同位置一起丢掉，任何时点发现
+  // 徽标不在顶栏动作按钮组最左侧（或残留悬浮的定位类）就地纠正；降级与补挂共用一条路径。
+  function ensureDisplayMode() {
+    if (!activeInstance()) return;
+    if (readDisplayMode() !== "topbar") return;
+    applyDisplayMode();
   }
 
   /* ------------------------------ 浮层定位 ------------------------------ */
@@ -868,6 +1056,7 @@ function mount() {
   }
 
   function onWindowResize() {
+    if (disposed) return;
     hideBadgeTip();
     ensureBadgeMounted();
     if (open) positionPanel();
@@ -876,7 +1065,7 @@ function mount() {
 
   // 窗口尺寸变化后把夹取结果写回存储（去抖）：下次启动或再次缩小窗口时坐标仍然有效。
   function scheduleFloatPositionPersist() {
-    if (readDisplayMode() !== "float") return;
+    if (!floatLike()) return;
     if (floatPersistTimer) clearTimeout(floatPersistTimer);
     floatPersistTimer = setTimeout(() => {
       floatPersistTimer = 0;
@@ -891,7 +1080,7 @@ function mount() {
   }
 
   function persistFloatPosition() {
-    if (disposed || readDisplayMode() !== "float") return;
+    if (disposed || !floatLike()) return;
     const position = snapshot.settings && snapshot.settings.floatPosition;
     if (!position || !Number.isFinite(position.left) || !Number.isFinite(position.top)) return;
     // 量不到尺寸时保留原坐标，留到下次 resize 再夹取，避免误判为完全越界。
@@ -971,7 +1160,7 @@ function mount() {
 
   function onBadgePointerDown(event) {
     hideBadgeTip();
-    if (readDisplayMode() !== "float") return;
+    if (!floatLike()) return;
     if (typeof event.button === "number" && event.button !== 0) return;
     const rect = badgeHost.getBoundingClientRect();
     drag = {
@@ -992,17 +1181,16 @@ function mount() {
   /* ------------------------------ 挂载与补挂 ------------------------------ */
 
   function ensureBadgeMounted() {
-    const parent = badgeParentOf(readDisplayMode());
-    if (!parent) return;
-    if (!document.contains(badgeHost) || badgeHost.parentElement !== parent) {
-      parent.append(badgeHost);
-    }
+    if (!activeInstance()) return;
     applyDisplayMode();
   }
 
   function isBadgeMounted() {
-    const parent = badgeParentOf(readDisplayMode());
-    return Boolean(parent) && badgeHost.parentElement === parent && document.contains(badgeHost);
+    if (floatLike()) {
+      return badgeHost.parentElement === document.body && document.contains(badgeHost);
+    }
+    const point = findTopbarInsertPoint();
+    return Boolean(point) && isAtInsertPoint(point);
   }
 
   function scheduleMountRetry() {
@@ -1020,13 +1208,16 @@ function mount() {
 
   const badgeObserver = new MutationObserver(() => scheduleEnsure());
   const bodyObserver = new MutationObserver(() => {
+    // 悬浮形态下这里会直接把徽标 append 回 body，必须和入口一样先确认所有权。
+    if (!activeInstance()) return;
     if (!document.body.contains(panelHost)) document.body.append(panelHost);
-    if (readDisplayMode() === "float" && !document.body.contains(badgeHost)) {
+    if (floatLike() && !document.body.contains(badgeHost)) {
       document.body.append(badgeHost);
     }
   });
 
   function scheduleEnsure() {
+    if (disposed) return;
     if (observeTimer) return;
     observeTimer = setTimeout(() => {
       observeTimer = 0;
@@ -1038,6 +1229,7 @@ function mount() {
 
   // 只观察 topbar 锚点子树：观察整个 body 会被聊天流式输出与浮层自身渲染噪声打爆。
   function retargetObserver() {
+    if (disposed) return;
     const anchor = findAnchor();
     if (!anchor) {
       if (observedAnchor) {
@@ -1056,9 +1248,11 @@ function mount() {
   /* ------------------------------ 引擎订阅与宿主事件 ------------------------------ */
 
   function onState(next) {
+    if (disposed) return;
     snapshot = next;
     renderBadge();
     applyDisplayMode();
+    ensureDisplayMode();
     if (open) {
       renderPanel();
       positionPanel();
@@ -1067,24 +1261,10 @@ function mount() {
 
   const unsubscribe = engine.subscribe(onState);
 
-  function scheduleStreamRefresh() {
-    // 流式结束先熄掉活性光，数据刷新再等去抖窗口。
-    setStreaming(false);
-    if (streamTimer) clearTimeout(streamTimer);
-    streamTimer = setTimeout(() => {
-      streamTimer = 0;
-      if (disposed) return;
-      // 流式结束同样是自动触发：去抖后走受节流刷新，避免多会话结束时各自强制查询用量库。
-      engine.refresh().catch(() => {});
-    }, STREAM_REFRESH_DELAY_MS);
-  }
-
-  function onStreamStart() {
-    setStreaming(true);
-  }
-
+  // 不订阅 stream-start / stream-end：消息收发不改变徽标样式，也不触发用量刷新，
+  // 徽标外观只由数据状态（加载 / 告警 / 开合）决定。
   function onContext() {
-    setStreaming(readStreaming());
+    if (disposed) return;
     const locale = currentLocale();
     if (locale !== lastLocale) {
       lastLocale = locale;
@@ -1112,8 +1292,6 @@ function mount() {
   window.addEventListener("resize", onWindowResize);
 
   try {
-    snow.on("stream-start", onStreamStart);
-    snow.on("stream-end", scheduleStreamRefresh);
     snow.on("context", onContext);
   } catch {
     // 事件订阅失败时仍保留手动刷新。
@@ -1123,8 +1301,9 @@ function mount() {
   ensureBadgeMounted();
   retargetObserver();
   scheduleMountRetry();
-  // 补挂时可能正处在流式中：context 是唯一可信来源，不依赖是否见过 stream-start。
-  setStreaming(readStreaming());
+  // 形态自愈只比较父节点与类名，成本可忽略；它能兜住首屏 / 宿主重建留下的中间态。
+  ensureDisplayMode();
+  if (!displayGuardTimer) displayGuardTimer = setInterval(ensureDisplayMode, DISPLAY_GUARD_MS);
   renderBadge();
   applyDisplayMode();
 
@@ -1145,24 +1324,25 @@ function mount() {
 
   try {
     snow.onCleanup(() => {
+      if (disposed) return;
       disposed = true;
       try {
         runCleanupStep("timers", () => {
           clearTimeout(observeTimer);
-          clearTimeout(streamTimer);
           clearTimeout(suppressTimer);
           clearTimeout(mountRetry);
           clearTimeout(floatPersistTimer);
+          clearInterval(displayGuardTimer);
           clearTimeout(badgeTipTimer);
           clearTimeout(morphTimer);
           clearTimeout(closeTimer);
           clearTimeout(pulseTimers.tokens);
           clearTimeout(pulseTimers.cost);
           observeTimer = 0;
-          streamTimer = 0;
           suppressTimer = 0;
           mountRetry = 0;
           floatPersistTimer = 0;
+          displayGuardTimer = 0;
           badgeTipTimer = 0;
           morphTimer = 0;
           closeTimer = 0;

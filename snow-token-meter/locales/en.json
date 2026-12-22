@@ -30,6 +30,7 @@
   "tm.warn.coverage": "Price coverage only {{percent}}, some models are unpriced",
   "tm.warn.lowerBound": "Amount is a lower bound: unpriced tokens or tier / 1h cache-write range",
   "tm.warn.fx": "Rate fetch failed: {{message}}",
+  "tm.warn.topbarMissing": "Top bar anchor not found; the badge fell back to floating mode",
 
   "tm.catalog.synced": "Prices: {{value}}",
   "tm.catalog.cached": "using cache",

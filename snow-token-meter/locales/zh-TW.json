@@ -30,6 +30,7 @@
   "tm.warn.coverage": "價格覆蓋率僅 {{percent}}，部分模型未計價",
   "tm.warn.lowerBound": "金額為下限：存在未計價 token 或檔位 / 1 小時快取寫區間",
   "tm.warn.fx": "匯率取得失敗：{{message}}",
+  "tm.warn.topbarMissing": "未找到宿主頂欄落點，徽標已退回懸浮形態",
 
   "tm.catalog.synced": "價格同步：{{value}}",
   "tm.catalog.cached": "使用快取",

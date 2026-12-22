@@ -53,6 +53,8 @@
   position: relative;
   display: inline-flex;
   align-items: center;
+  /* 顶栏形态插在宿主按钮组左侧：不参与压缩；窄窗口先让出金额，数字必须完整可见。 */
+  flex: none;
   -webkit-app-region: no-drag;
 }
 
@@ -139,7 +141,7 @@
   color: var(--tm-accent);
 }
 
-/* 扫描光：加载与流式期间的活性提示，从胶囊内部扫过，不改变尺寸与命中区域。 */
+/* 扫描光：加载期间的活性提示，从胶囊内部扫过，不改变尺寸与命中区域。 */
 .tm-badge-sheen {
   position: absolute;
   inset: 0;
@@ -166,17 +168,12 @@
   transform: translateX(-140%) skewX(-14deg);
 }
 
-.tm-badge-host.is-loading .tm-badge-sheen,
-.tm-badge-host.is-streaming .tm-badge-sheen {
+.tm-badge-host.is-loading .tm-badge-sheen {
   opacity: 1;
 }
 
 .tm-badge-host.is-loading .tm-badge-sheen::after {
   animation: tm-sheen 1.5s linear infinite;
-}
-
-.tm-badge-host.is-streaming .tm-badge-sheen::after {
-  animation: tm-sheen 1.9s cubic-bezier(0.35, 0, 0.3, 1) infinite;
 }
 
 .tm-badge-dot {
@@ -205,18 +202,6 @@
   animation: tm-pulse 1.4s ease-in-out infinite;
 }
 
-/* 流式进行中：外圈光环向外呼吸，胶囊有了「在工作」的存在感。 */
-.tm-badge-host.is-streaming::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: var(--tm-r-pill);
-  border: 1px solid color-mix(in srgb, var(--tm-accent) 46%, transparent);
-  opacity: 0;
-  pointer-events: none;
-  animation: tm-halo 1.9s ease-out infinite;
-}
-
 .tm-badge-host.is-dragging {
   cursor: grabbing;
 }
@@ -226,7 +211,41 @@
   transform: none;
 }
 
-/* 悬浮形态：脱离顶栏插槽的文档流，默认停在窗口顶部中间（与顶栏同一行）。 */
+/* 顶栏形态：顶栏还没渲染（首屏或宿主切换视图）时先隐藏，宽限期后才退回悬浮胶囊。
+   悬浮胶囊用视口坐标定位，会停在顶栏上压住检查点时间轴等宿主按钮，所以只在找不到落点时降级。 */
+.tm-badge-host.is-detached {
+  display: none;
+}
+
+/* 顶栏形态与宿主图标按钮同高：插在检查点时间轴左侧时不会比邻居高出一截。 */
+.tm-badge-host:not(.is-float) .tm-badge {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+/* 窄窗口：中段可用宽度主要由侧栏 / 右面板决定，窗口宽度只是近似值。
+   先收内边距与字号，再把金额整块让出去 —— 图标与 token 必须常驻，
+   金额仍保留在按钮的可访问名称与悬停信息卡里。悬浮形态不参与。 */
+@media (max-width: 1200px) {
+  .tm-badge-host:not(.is-float) .tm-badge {
+    padding: 0 6px;
+    font-size: 10.5px;
+  }
+
+  .tm-badge-host:not(.is-float) .tm-badge-cost {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .tm-badge-host:not(.is-float) .tm-badge {
+    gap: 4px;
+    padding: 0 5px;
+  }
+}
+
+/* 悬浮形态：脱离顶栏的文档流，默认停在窗口顶部中间（与顶栏同一行）。 */
 .tm-badge-host.is-float {
   position: fixed;
   top: 8px;
@@ -1618,22 +1637,6 @@
   }
 }
 
-/* 流式光环：向外扩散一次并淡出，形成「正在工作」的呼吸。 */
-@keyframes tm-halo {
-  0% {
-    opacity: 0.7;
-    transform: scale(0.96);
-  }
-  70% {
-    opacity: 0;
-    transform: scale(1.06);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.06);
-  }
-}
-
 /* 告警点：慢呼吸，避免常驻闪烁干扰阅读。 */
 @keyframes tm-dot-breathe {
   0%,
@@ -1666,8 +1669,6 @@
   .tm-spin,
   .tm-badge-host.is-loading .tm-badge-icon,
   .tm-badge-host.is-loading .tm-badge-sheen::after,
-  .tm-badge-host.is-streaming .tm-badge-sheen::after,
-  .tm-badge-host.is-streaming::after,
   .tm-badge-host.is-warn .tm-badge-dot,
   .tm-badge-tokens.is-bump,
   .tm-badge-cost.is-bump {

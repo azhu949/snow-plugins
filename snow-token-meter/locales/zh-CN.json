@@ -30,6 +30,7 @@
   "tm.warn.coverage": "价格覆盖率仅 {{percent}}，部分模型未计价",
   "tm.warn.lowerBound": "金额为下限：存在未计价 token 或档位 / 1 小时缓存写区间",
   "tm.warn.fx": "汇率获取失败：{{message}}",
+  "tm.warn.topbarMissing": "未找到宿主顶栏落点，徽标已退回悬浮形态",
 
   "tm.catalog.synced": "价格同步：{{value}}",
   "tm.catalog.cached": "使用缓存",
