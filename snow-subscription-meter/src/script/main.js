@@ -808,7 +808,11 @@ function mount() {
     retargetObserver();
     retargetMeterObserver();
     place();
+    // 钉住时按 5 秒节奏重绘顶栏控件：跨过峰谷切换整点后标识与倒计时不会停在旧档位。
+    if (pinnedStrip) renderMeter();
     placeMeter();
+    // 悬停卡片也按同一节奏重绘：跨过峰谷切换整点后档位与倒计时不会停在旧内容。
+    if (meterTipVisible) renderMeterTip();
   }, LAUNCHER_WATCH_MS);
 
   const onResize = () => {

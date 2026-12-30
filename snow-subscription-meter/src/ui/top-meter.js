@@ -2,6 +2,7 @@
 // 纯展示组件：数据来自引擎状态，刷新动作与悬停卡片的显隐由脚本层注入。
 import { h } from "preact";
 import {
+  formatDuration,
   formatPercent,
   formatSlashDateTime,
   formatSlashDateTimeShort,
@@ -9,6 +10,8 @@ import {
   remainingTone,
   toNumber,
 } from "../format.js";
+import { durationSuffixes } from "../i18n.js";
+import { formatPeakMoment, peakStateAt } from "../peak.js";
 import { Icon } from "./icons.js";
 
 const SHORT_WINDOW_KEYS = {
@@ -110,12 +113,31 @@ function forecastText(t, windows) {
   return t("meter.forecast", { window: shortWindowLabel(t, alert.key), time });
 }
 
+// 峰谷提示：顶栏按钮只放紧凑标识，悬停卡片给出完整档位、折扣与下次切换。
+function peakInfo(t, nowMs = Date.now()) {
+  const state = peakStateAt(nowMs);
+  const time = formatPeakMoment(state.nextAt, nowMs);
+  const duration = formatDuration(state.nextAt - nowMs, durationSuffixes(t));
+  const tier = t(state.isPeak ? "peak.peak" : "peak.offpeak");
+  const discount = t(state.isPeak ? "peak.discountPeak" : "peak.discountOffpeak");
+  const next =
+    time && duration
+      ? t(state.nextIsPeak ? "peak.nextPeak" : "peak.nextOffpeak", { time, duration })
+      : "";
+  return {
+    isPeak: state.isPeak,
+    short: t(state.isPeak ? "peak.shortPeak" : "peak.shortOffpeak"),
+    line: [tier, discount, next].filter(Boolean).join(" · "),
+  };
+}
+
 export default function TopMeter({ t, state, onRefresh, onHoverChange }) {
   const snapshot = state.snapshot;
   const active = snapshot ? snapshot.active : null;
   const windows = usableWindows(active);
   const text = statusText(t, state, windows);
   const forecast = forecastText(t, windows);
+  const peak = peakInfo(t);
   // 刷新失败时保留旧百分比，用红点与悬停提示说明数据不是最新的。
   const failed = Boolean(state.error) && !state.refreshing;
   const label = [
@@ -125,6 +147,7 @@ export default function TopMeter({ t, state, onRefresh, onHoverChange }) {
       .join(" · "),
     failed ? t("pin.stale") : "",
     resetText(t, windows),
+    peak.line,
     forecast,
   ]
     .filter(Boolean)
@@ -147,6 +170,15 @@ export default function TopMeter({ t, state, onRefresh, onHoverChange }) {
       ? h("span", { class: "sq-top-meter-dot", "aria-hidden": "true", key: "dot" })
       : null,
     text ? h("span", { class: "sq-top-meter-text", key: "text" }, text) : windowNodes(t, windows),
+    h(
+      "span",
+      {
+        class: `sq-top-meter-peak${peak.isPeak ? " is-peak" : ""}`,
+        title: t("peak.rule"),
+        key: "peak",
+      },
+      peak.short,
+    ),
   );
 }
 
@@ -158,6 +190,7 @@ export function MeterTip({ t, state }) {
   const text = statusText(t, state, windows);
   const reset = resetText(t, windows);
   const forecast = forecastText(t, windows);
+  const peak = peakInfo(t);
   // 仍有旧快照时，刷新失败只在卡片末尾补一行说明，不挤掉余量与重置时间。
   const failed = Boolean(state.error) && !state.refreshing;
 
@@ -168,6 +201,13 @@ export function MeterTip({ t, state }) {
       ? h("div", { class: "sq-meter-tip-status", key: "status" }, text)
       : h("div", { class: "sq-meter-tip-row", key: "row" }, windowNodes(t, windows)),
     reset ? h("div", { class: "sq-meter-tip-reset", key: "reset" }, reset) : null,
+    peak.line
+      ? h(
+          "div",
+          { class: `sq-meter-tip-peak${peak.isPeak ? " is-peak" : ""}`, key: "peak" },
+          peak.line,
+        )
+      : null,
     forecast ? h("div", { class: "sq-meter-tip-forecast", key: "forecast" }, forecast) : null,
     failed && windows.length > 0
       ? h("div", { class: "sq-meter-tip-error", key: "error" }, t("pin.stale"))

@@ -18,6 +18,7 @@ import {
   windowKeyLabel,
 } from "../format.js";
 import { durationSuffixes } from "../i18n.js";
+import { formatPeakMoment, peakStateAt } from "../peak.js";
 import { Icon } from "./icons.js";
 import { errorMessage, quotaAmountText, resolveQuotaDisplay } from "./shared.js";
 
@@ -127,6 +128,29 @@ function MainView({ t, state, actions }) {
   const daysLeft = secondsLeft > 0 ? Math.ceil(secondsLeft / 86400) : 0;
   const expired = Boolean(shown && shown.endTime > 0 && secondsLeft <= 0);
   const updated = formatClock(cachedAt);
+
+  // DeepSeek 峰谷提示：按站点 /api/pricing 的计费表达式本地推算，不额外请求接口；
+  // 浮层停留期间 30 秒时钟会触发重算，跨过切换整点后自动更新档位与倒计时。
+  const peakNow = Date.now();
+  const peak = peakStateAt(peakNow);
+  const peakNextTime = formatPeakMoment(peak.nextAt, peakNow);
+  const peakNextDuration = formatDuration(peak.nextAt - peakNow, durationUnits);
+  const peakRow = h(
+    "div",
+    { class: `sq-peak${peak.isPeak ? " is-peak" : ""}`, title: t("peak.rule") },
+    h("span", { class: "sq-peak-badge" }, t(peak.isPeak ? "peak.peak" : "peak.offpeak")),
+    h("span", { class: "sq-peak-main" }, t(peak.isPeak ? "peak.discountPeak" : "peak.discountOffpeak")),
+    peakNextTime && peakNextDuration
+      ? h(
+          "span",
+          { class: "sq-peak-next" },
+          t(peak.nextIsPeak ? "peak.nextPeak" : "peak.nextOffpeak", {
+            time: peakNextTime,
+            duration: peakNextDuration,
+          }),
+        )
+      : null,
+  );
 
   // 令牌失效：即使还能展示旧快照，也要给一条直达重新登录的提示。
   const authExpired = Boolean(error && error.code === "unauthorized");
@@ -322,6 +346,7 @@ function MainView({ t, state, actions }) {
           ),
         )
       : null,
+    peakRow,
     subscriptions.length > 1
       ? h(
           "div",

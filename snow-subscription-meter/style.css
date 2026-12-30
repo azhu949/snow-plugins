@@ -245,6 +245,24 @@
   opacity: 0.55;
 }
 
+/* 峰谷标识：跟在余量数值右侧的小胶囊，谷时绿色、峰时橙色，与浮层提示同口径。 */
+.sq-top-meter-peak {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: var(--sq-r-pill);
+  background: var(--sq-green-soft);
+  color: var(--sq-green);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.sq-top-meter-peak.is-peak {
+  background: color-mix(in srgb, var(--sq-amber) 14%, transparent);
+  color: var(--sq-amber);
+}
+
 /* 悬停卡片：沿用浮层的卡片外观（描边 / 圆角 / 阴影 / 主题 token）。 */
 .sq-meter-tip-host {
   position: fixed;
@@ -288,6 +306,17 @@
 .sq-meter-tip-reset {
   color: var(--sq-text-2);
   word-break: break-word;
+}
+
+/* 悬停卡片里的峰谷完整提示：档位、折扣与下次切换时间。 */
+.sq-meter-tip-peak {
+  color: var(--sq-green);
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.sq-meter-tip-peak.is-peak {
+  color: var(--sq-amber);
 }
 
 .sq-meter-tip-forecast {
@@ -974,6 +1003,52 @@
   flex: none;
   margin-left: auto;
   white-space: nowrap;
+}
+
+/* 峰谷提示：谷时（有折扣）用绿色，峰时（原价）用橙色；与提示条同一套圆角与底色。 */
+.sq-peak {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 6px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--sq-line-soft);
+  border-radius: var(--sq-r-sm);
+  background: var(--sq-surface-2);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.sq-peak-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--sq-r-pill);
+  background: var(--sq-green-soft);
+  color: var(--sq-green);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sq-peak.is-peak .sq-peak-badge {
+  background: color-mix(in srgb, var(--sq-amber) 14%, transparent);
+  color: var(--sq-amber);
+}
+
+.sq-peak-main {
+  flex: none;
+  color: var(--sq-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sq-peak-next {
+  min-width: 0;
+  color: var(--sq-text-3);
+  font-size: 10.5px;
+  word-break: break-word;
 }
 
 .sq-sub-switch {
